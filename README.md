@@ -16,9 +16,11 @@ LoopMedic runs quietly from startup and checks your pump (or CPU fan) and the CP
 
 It only reads sensors: it never changes a fan or pump speed and leaves your cooler's app alone.
 
-**Also:** optional email alerts through your own mail server · six tray themes · a self-check at every
-boot and a self-test every month · an **experimental** early warning for a pump or fan that is slowly
-slowing down (off unless you turn it on in setup).
+**Also:** a **power-off log** (the last 5 minutes of pump speed and CPU temperature, shown as graphs
+after a power-off, and a plain verdict if the PC ever went off unexpectedly) · a short **monthly checkup** ·
+your graphics card's temperature in the tray (view only) · optional email alerts through your own mail
+server · six tray themes · a self-check at every boot and a self-test every month · an **experimental**
+early warning for a pump or fan that is slowly slowing down (off unless you turn it on in setup).
 
 > **No warranty.** LoopMedic is an *extra* layer of protection on top of the ones your PC already has (BIOS
 > fan-fail and temperature shutdowns, the CPU's own thermal limits). It can miss a failure, and it can power

@@ -1,5 +1,5 @@
 <#
-LoopMedic by Jacob Stiltner, (c) 2026 - guided setup. Start it with Install.bat (that asks for admin).
+LoopMedic by Jake, (c) 2026 - guided setup. Start it with Install.bat (that asks for admin).
 Steps: unblock files + build (build.ps1) -> check PawnIO driver -> pick the pump sensor ->
 choose the CPU temperature limit -> safe test (no shutdown) -> install.
 #>
@@ -22,7 +22,7 @@ try {
     if (-not $admin) { Write-Host 'Please start setup with Install.bat (it asks for admin).' -ForegroundColor Red; Exit-Setup 1 }
 
     Write-Host 'LoopMedic setup: powers the PC off if the AIO pump (or CPU fan) stops or the CPU overheats.' -ForegroundColor White
-    Write-Host 'by Jacob Stiltner' -ForegroundColor DarkGray
+    Write-Host 'by Jake' -ForegroundColor DarkGray
 
     # ---------------------------------------------------------------- 1
     Show-Step '1/6  Preparing files'
@@ -96,13 +96,58 @@ try {
     Start-Sleep -Seconds 2
     $all = Get-All
 
+    # Shows the fan list and asks; while it waits, the speeds update every second (change the pump speed in
+    # your cooler app and watch the number move). A plain list + Read-Host if the console can't redraw.
+    function Read-FanLive($fans, $guess, $what, $prompt) {
+        function Show-Line($i, $redraw) {
+            $f = $fans[$i]
+            $text = '  {0,2}. {1,-24} {2,7:N0} rpm' -f ($i + 1), $f.Name, [double]$f.Value
+            $hint = if ($i -eq $guess) { "   <- looks like the $what" } else { '' }
+            Write-Host $text -NoNewline
+            Write-Host $hint -ForegroundColor Green -NoNewline
+            if ($redraw) { Write-Host (' ' * [Math]::Max(0, 20 - $hint.Length)) -NoNewline } else { Write-Host '' }
+        }
+        Write-Host 'Fan speeds on your motherboard (live):'
+        for ($i = 0; $i -lt $fans.Count; $i++) { Show-Line $i $false }
+        Write-Host "   0. My $what is not on a motherboard header (temperature-only protection)"
+        $live = $true
+        try { if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) { $live = $false } } catch { $live = $false }
+        if (-not $live) { return (Read-Host $prompt) }
+        Write-Host "${prompt}: " -NoNewline
+        $row = [Console]::CursorTop; $col = [Console]::CursorLeft
+        $top = $row - $fans.Count - 1
+        $buf = ''
+        $next = (Get-Date).AddSeconds(1)
+        while ($true) {
+            while (-not [Console]::KeyAvailable) {
+                if ((Get-Date) -ge $next) {
+                    $next = (Get-Date).AddSeconds(1)
+                    try {
+                        $null = Get-All
+                        for ($i = 0; $i -lt $fans.Count; $i++) { [Console]::SetCursorPosition(0, $top + $i); Show-Line $i $true }
+                        [Console]::SetCursorPosition($col + $buf.Length, $row)
+                    } catch { }
+                }
+                Start-Sleep -Milliseconds 50
+            }
+            $k = [Console]::ReadKey($true)
+            if ($k.Key -eq 'Enter') { Write-Host ''; return $buf }
+            if ($k.Key -eq 'Backspace') {
+                if ($buf.Length -gt 0) { $buf = $buf.Substring(0, $buf.Length - 1); [Console]::SetCursorPosition($col + $buf.Length, $row); Write-Host ' ' -NoNewline; [Console]::SetCursorPosition($col + $buf.Length, $row) }
+                continue
+            }
+            if ($k.KeyChar -match '^[0-9]$' -and $buf.Length -lt 3) { $buf += $k.KeyChar; Write-Host $k.KeyChar -NoNewline }
+        }
+    }
+
     $board = $c.Hardware | Where-Object { $_.HardwareType.ToString() -eq 'Motherboard' } | Select-Object -First 1
     $cpuHw = $c.Hardware | Where-Object { $_.HardwareType.ToString() -eq 'Cpu' } | Select-Object -First 1
     Write-Host "Motherboard: $($board.Name)"
     Write-Host "CPU:         $($cpuHw.Name)"
     Write-Host ''
 
-    $fans = @($all | Where-Object { $_.SensorType.ToString() -eq 'Fan' -and $_.Hardware.HardwareType.ToString() -ne 'Cpu' })
+    $fans = @($all | Where-Object { $_.SensorType.ToString() -eq 'Fan' -and $_.Hardware.HardwareType.ToString() -ne 'Cpu' } |
+              Sort-Object -Property @{ Expression = { [double]$_.Value }; Descending = $true })   # fastest on top
     $temps = @($all | Where-Object { $_.SensorType.ToString() -eq 'Temperature' -and $_.Hardware.HardwareType.ToString() -eq 'Cpu' })
     $pump = $null
     $cpuTemp = $null
@@ -146,7 +191,7 @@ try {
         Write-Host '   1. An AIO or custom water loop (it has a pump)'
         Write-Host '   2. An air cooler (a heatsink with a fan)'
         while ($true) {
-            $a = (Read-Host 'Number (Enter = 1)').Trim()
+            $a = (Read-Host 'Number (press Enter for 1)').Trim()
             if ($a -eq '' -or $a -eq '1') { $air = $false; break }
             if ($a -eq '2') { $air = $true; break }
         }
@@ -177,32 +222,13 @@ try {
                 Write-Host ''
             }
         }
-        Write-Host 'Fan sensors on your motherboard right now:'
-        for ($i = 0; $i -lt $fans.Count; $i++) {
-            $line = '  {0,2}. {1,-24} {2,7:N0} rpm' -f ($i + 1), $fans[$i].Name, $fans[$i].Value
-            if ($i -eq $guess) { Write-Host $line -NoNewline; Write-Host "   <- looks like the $what" -ForegroundColor Green } else { Write-Host $line }
-        }
-        Write-Host "   0. My $what is not on a motherboard header (temperature-only protection)"
-        Write-Host ''
-        Write-Host "How to spot the ${what}:" -ForegroundColor White
-        if ($air) {
-            Write-Host ' - The cooler fan is plugged into the header labelled CPU_FAN (sometimes CPU_OPT for a second fan).'
-            Write-Host ' - CPU fans usually spin at 400-2,000 rpm. Entries reading 0 are empty headers.'
-            Write-Host ' - Not sure? Run Watch-Pump.bat, change the CPU fan speed in the BIOS or your fan app,'
-            Write-Host '   see which number moved, then run Install.bat again.'
-        } else {
-            Write-Host ' - Most AIOs have a small 3-pin pump-speed cable plugged into a header labelled'
-            Write-Host '   PUMP, AIO_PUMP, W_PUMP or CPU_FAN on the motherboard.'
-            Write-Host ' - Pumps usually spin at 1,500-4,000 rpm. Entries reading 0 are empty headers.'
-            Write-Host ' - Not sure? Change the pump speed in your cooler app, run Install.bat again,'
-            Write-Host '   and see which number moved (or use Watch-Pump.bat).'
-        }
         while ($true) {
             $n = -1
-            $prompt = if ($guess -ge 0) { "Which number is your ${what}? (Enter = $($guess + 1))" } else { "Which number is your ${what}?" }
-            $ans = Read-Host $prompt
+            $prompt = if ($guess -ge 0) { "Which number is your ${what}? (press Enter for $($guess + 1))" } else { "Which number is your ${what}?" }
+            $ans = Read-FanLive $fans $guess $what $prompt
             if ([string]::IsNullOrWhiteSpace($ans) -and $guess -ge 0) { $ans = [string]($guess + 1) }
-            [void][int]::TryParse($ans, [ref]$n)
+            if ([string]::IsNullOrWhiteSpace($ans)) { continue }   # no suggestion: Enter alone must not mean 0 (no pump)
+            if (-not [int]::TryParse($ans.Trim(), [ref]$n)) { continue }
             if ($n -lt 0 -or $n -gt $fans.Count) { continue }
             if ($n -eq 0) { break }
             $cand = $fans[$n - 1]
@@ -262,7 +288,7 @@ try {
         Write-Host 'The temperature check can''t be turned off - it''s the backup if the pump reading ever fails.' -ForegroundColor DarkGray
         $maxTemp = -1
         while ($maxTemp -lt 0) {
-            $a = Read-Host "Enter = $($adv.Trip) C, a number (60-105), or L to pick your CPU family from a list"
+            $a = Read-Host "Press Enter for $($adv.Trip), type your own limit (60-105), or L for a list"
             if ([string]::IsNullOrWhiteSpace($a)) { $maxTemp = $adv.Trip; $hotSeconds = $adv.Hot; break }
             if ($a.Trim() -eq 'l') {
                 $chips = @($limits.chips)
@@ -271,14 +297,15 @@ try {
                     Write-Host ('  {0,2}. {1,-28} max {2,3} C  -> trip {3} C for {4} s' -f ($i + 1), $chips[$i].family, $chips[$i].tjmax, $x.Trip, $x.Hot)
                 }
                 $p = 0
-                if ([int]::TryParse((Read-Host 'Number (Enter = back)'), [ref]$p) -and $p -ge 1 -and $p -le $chips.Count) {
+                if ([int]::TryParse((Read-Host 'Number (press Enter to go back)'), [ref]$p) -and $p -ge 1 -and $p -le $chips.Count) {
                     $x = Get-ChipAdvice $chips[$p - 1]
                     Write-Host $x.Why
                     $maxTemp = $x.Trip; $hotSeconds = $x.Hot
                 }
                 continue
             }
-            $v = -1; if ([int]::TryParse($a, [ref]$v) -and $v -ge 60 -and $v -le 105) { $maxTemp = $v; $hotSeconds = $adv.Hot }
+            $v = -1; $num = $a.Trim() -replace '\s*[cC]$', ''     # 80, 80c and 80 c all mean 80
+            if ([int]::TryParse($num, [ref]$v) -and $v -ge 60 -and $v -le 105) { $maxTemp = $v; $hotSeconds = $adv.Hot }
         }
     }
     if (-not $pump -and -not $cpuTemp) {
@@ -324,7 +351,7 @@ try {
     Remove-Item $mailHere -Force -ErrorAction SilentlyContinue
     $mailOld = $null
     try { if (Test-Path $mailLive) { $mailOld = Get-Content $mailLive -Raw | ConvertFrom-Json } } catch { }
-    Write-Host 'LoopMedic can email you when it powers this PC off, when a warning starts or clears, and if its self-test fails.'
+    Write-Host 'LoopMedic can email you when it powers this PC off, when a warning starts or clears, if its self-test fails, and if it can''t protect this PC at all.'
     Write-Host 'This needs a mail server you can send through (SMTP), e.g. your email provider''s, with an app password.'
     $askMail = if ($mailOld -and $mailOld.Enabled) { "Email alerts are already on (to $($mailOld.To)). Change them?" }
                else { "Set up a mail server for alerts? You can do this later by editing $mailLive" }
@@ -332,14 +359,15 @@ try {
         Add-Type -AssemblyName System.Security
         while ($true) {
             $server = (Read-Host 'Mail server (e.g. smtp.gmail.com)').Trim()
-            $portIn = (Read-Host 'Port (Enter = 587)').Trim()
+            $portIn = (Read-Host 'Port (press Enter for 587)').Trim()
             $port = 587; if ($portIn) { [void][int]::TryParse($portIn, [ref]$port) }
             if ($port -eq 465) { Write-Host 'Port 465 (SSL) is not supported - most providers also offer 587.' -ForegroundColor Yellow; $port = 587 }
             $security = if ($port -eq 25 -and -not (Read-YesNo 'Use encryption (STARTTLS)? Say N only for a local relay')) { 'none' } else { 'starttls' }
             $user = (Read-Host 'User name (usually your email address)').Trim()
             $sec = Read-Host 'Password or app password (hidden)' -AsSecureString
             $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
-            $to = (Read-Host "Send alerts to (Enter = $user)").Trim(); if (-not $to) { $to = $user }
+            $to = (Read-Host "Send alerts to (press Enter for $user)").Trim(); if (-not $to) { $to = $user }
+            $monthly = Read-YesNo 'Also email a short monthly checkup? (6 lines, once a month - proof LoopMedic is running and email works)'
             # encrypted for this PC only (the same way LoopMedic does it), so no plain password is ever written
             $prot = ''
             if ($plain) {
@@ -350,8 +378,9 @@ try {
             $mail = [ordered]@{
                 _read_me = 'LoopMedic email alerts. Edit in Notepad run as administrator; LoopMedic picks up changes within seconds. To change the password, type it into Password as plain text - LoopMedic encrypts it straight away.'
                 _security = 'starttls = port 587 (most providers). none = port 25 (a local relay with no encryption). Port 465 (SSL) is not supported.'
+                _monthly = 'MonthlyCheckup true = a short report once a month (the subject says "all good" or "needs a look").'
                 Enabled = $true; Server = $server; Port = $port; Security = $security; Username = $user; Password = ''
-                PasswordProtected = $prot; From = $user; To = $to }
+                PasswordProtected = $prot; From = $user; To = $to; MonthlyCheckup = [bool]$monthly }
             $mail | ConvertTo-Json | Set-Content $mailHere -Encoding UTF8
             Write-Host 'Sending a test email...'
             $mailTest = Join-Path ([IO.Path]::GetTempPath()) ('LoopMedic-mail-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -370,6 +399,15 @@ try {
     } else {
         Write-Host "Skipped. To set it up later, edit $mailLive (as administrator) and set Enabled to true."
     }
+
+    Write-Host ''
+    Write-Host "That's all the questions." -ForegroundColor White
+    if (-not (Read-YesNo 'Run the safe test and install LoopMedic (and its tray icon) so it runs at every startup?')) {
+        Remove-Item (Join-Path $here 'mail.json') -Force -ErrorAction SilentlyContinue
+        Write-Host 'Not installed. Run Install.bat again whenever you are ready.'
+        Exit-Setup 0
+    }
+    Write-Host 'You can leave it now: the test takes about 70 seconds and the install follows on its own.' -ForegroundColor DarkGray
 
     # ---------------------------------------------------------------- 6
     Show-Step '6/6  Safe test, then install'
@@ -400,17 +438,12 @@ try {
     }
 
     Write-Host ''
-    if (Read-YesNo 'Install LoopMedic (and its tray icon) so it runs at every startup?') {
-        & (Join-Path $here 'Install-LoopMedic.ps1')
-        Write-Host ''
-        Write-Host 'Done. LoopMedic is running.' -ForegroundColor Green
-        Write-Host 'Look for the green shield in the system tray (it may be under the ^ arrow).'
-        Write-Host 'Click it for live pump / CPU / fan readings; right-click > Run test to see the alarm pop-up.'
-        Write-Host 'Log: C:\ProgramData\LoopMedic\loopmedic.log'
-    } else {
-        Remove-Item (Join-Path $here 'mail.json') -Force -ErrorAction SilentlyContinue
-        Write-Host 'Not installed. Run Install.bat again whenever you are ready.'
-    }
+    & (Join-Path $here 'Install-LoopMedic.ps1')
+    Write-Host ''
+    Write-Host 'Done. LoopMedic is running.' -ForegroundColor Green
+    Write-Host 'Look for the green shield in the system tray (it may be under the ^ arrow).'
+    Write-Host 'Click it for live pump / CPU / fan readings; right-click > Run test to see the alarm pop-up.'
+    Write-Host 'Log: C:\ProgramData\LoopMedic\loopmedic.log'
     Exit-Setup 0
 } catch {
     Write-Host ''

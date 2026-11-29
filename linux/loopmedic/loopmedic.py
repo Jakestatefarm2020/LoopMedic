@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-LoopMedic for Linux - by Jacob Stiltner, (c) 2026
+LoopMedic for Linux - by Jake, (c) 2026
 
 Powers the PC off if the AIO pump stops or the CPU overheats.
 
@@ -47,13 +47,14 @@ import ssl
 import stat
 import subprocess
 import sys
+import signal
 import tarfile
 import threading
 import time
 from datetime import datetime, timedelta
 from email.message import EmailMessage
 
-VERSION = "2.3.2"
+VERSION = "2.4.0"
 GPU_CHIPS = {"amdgpu", "radeon", "nouveau", "nvidia", "i915", "xe"}
 CPU_CHIPS = ("k10temp", "zenpower", "coretemp")
 TIMER_UNIT = "loopmedic-poweroff"
@@ -395,6 +396,8 @@ class CpuLoad:
                 v = [int(x) for x in f.readline().split()[1:9]]
         except (OSError, ValueError, IndexError):
             return None
+        if len(v) < 8:              # an empty or cut-off line: no reading (never an error in the loop)
+            return None
         idle, total = v[3] + v[4], sum(v)
         prev, self.last = self.last, (idle, total)
         if not prev or total <= prev[1]:
@@ -422,14 +425,19 @@ class Health:
         self.window_start = time.monotonic()
         self.rpms, self.temps = {}, {}
         self.samples = []
-        st = read_json(self.state_path) or {}
+        st = read_json(self.state_path)
+        if not isinstance(st, dict):
+            st = {}
         self.learn_from = parse_when(st.get("learnFrom")) or datetime.min
         self.last_reset = parse_when(st.get("lastResetRequest")) or datetime.min
         self.warned_at = parse_when(st.get("warnedAt"))
-        self.warned_drop = float(st.get("warnedDrop") or 0)
-        self.warning = st.get("warning") if self.warned_at else None
+        self.warned_drop = _num(st.get("warnedDrop")) or 0.0
+        w = st.get("warning")
+        self.warning = w if self.warned_at and isinstance(w, str) else None
         self.normal_until = parse_when(st.get("normalUntil"))
-        self.normal = {k: float(v) for k, v in (st.get("normal") or {}).items() if isinstance(v, (int, float))}
+        nm = st.get("normal")
+        self.normal = {str(k): float(v) for k, v in (nm.items() if isinstance(nm, dict) else ())
+                       if isinstance(v, (int, float)) and not isinstance(v, bool)}
         self._load()
 
     @staticmethod
@@ -552,7 +560,7 @@ class Health:
                 d = json.loads(line)
                 at = parse_when(d.get("at"))
                 bands = {k: [float(x) if x is not None else None for x in v] for k, v in d["bands"].items() if isinstance(v, list) and len(v) >= 3}
-            except (ValueError, TypeError, KeyError, AttributeError):
+            except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
                 dropped += 1
                 continue
             if not at or at < oldest or at < self.learn_from or not bands:
@@ -573,6 +581,541 @@ class Health:
             "warnedAt": to_iso(self.warned_at) if self.warned_at else None, "warnedDrop": self.warned_drop, "warning": self.warning,
             "normal": {k: round(v, 1) for k, v in self.normal.items()},
             "normalUntil": to_iso(self.normal_until) if self.normal_until else None})
+
+
+# ----------------------------------------------------------------- power-off log ("flight recorder")
+# The last ~5 minutes of readings (pump, CPU temperature, CPU load) stay in memory and are saved to flight.json
+# every 60 s - every 10 s while something looks wrong, and at once on a trip - so that after a power-off,
+# LoopMedic's own or an unexpected one, the tray can show what happened just before ("View log").
+# Saving runs on its own thread: a slow or full disk can never delay a check or a trip. A normal stop (systemd's
+# SIGTERM at shutdown) saves one last time with "cleanStop": true; a recording without it, from an earlier boot,
+# that LoopMedic didn't power off, means the PC stopped suddenly. At start-up a recording from an earlier boot is
+# moved to flight-previous.json BEFORE anything is saved, so this boot can't overwrite it.
+FLIGHT_VERSION = 1
+
+
+def boot_clock():
+    """Seconds since boot, counting time asleep (CLOCK_BOOTTIME), so a sleep shows up as a gap."""
+    try:
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    except (AttributeError, OSError, ValueError):
+        return time.monotonic()
+
+
+def read_boot_id(proc):
+    try:
+        with open(os.path.join(proc, "sys", "kernel", "random", "boot_id"), encoding="utf-8") as f:
+            return f.read().strip()[:64]
+    except OSError:
+        return ""
+
+
+def write_file_durable(path, text, mode=0o644):
+    """temp file -> fsync -> rename: after a power cut the file is the old one or the new one, never half."""
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _num(v):
+    """A real number (not True/False), else None."""
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def set_aside(path):
+    """A damaged record file: keep it as <name>.bad (for a look later) so the next start begins fresh."""
+    try:
+        if os.path.exists(path):
+            os.replace(path, path + ".bad")
+    except OSError:
+        pass
+
+
+def read_json_capped(path, cap=256 * 1024):
+    try:
+        if os.path.getsize(path) > cap:
+            return None
+        with open(path, encoding="utf-8-sig") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+class Recorder:
+    def __init__(self, data_dir, log, poll_s, boot_id, info):
+        self.path = os.path.join(data_dir, "flight.json")
+        self.prev_path = os.path.join(data_dir, "flight-previous.json")
+        self.log, self.boot_id, self.info = log, boot_id, info
+        self.samples = []
+        self.keep = max(30, int(300 / max(1.0, poll_s)) + 1)   # ~5 minutes
+        self.trip = None
+        self.lock = threading.Lock()      # pending document
+        self.io_lock = threading.Lock()   # one writer at a time (thread or clean stop)
+        self.wake = threading.Event()
+        self.pending = None
+        self.last_save = None
+        self.resumed_at = None     # same boot, service restarted: when the recording was last saved
+        self.fail_hour = None
+        self.stopped = False
+
+    def start(self, fresh=False):
+        """Once, before the first save. Returns the recording from an EARLIER boot (moved aside), or None.
+        A recording from this same boot (the service restarted) is simply continued. fresh=True: ignore the files
+        (after a damaged one was set aside) - this path reads nothing, so it can't fail on a file's content."""
+        old = None if fresh else read_json_capped(self.path)
+        if old and old.get("v") == FLIGHT_VERSION and self.boot_id and old.get("bootId") == self.boot_id:
+            rows = old.get("samples")
+            for row in rows if isinstance(rows, list) else []:
+                if isinstance(row, list) and len(row) == 4 and _num(row[0]) is not None \
+                        and all(x is None or _num(x) is not None for x in row[1:]):
+                    self.samples.append([_num(x) if x is not None else None for x in row])
+            self.samples = self.samples[-self.keep:]
+            self.resumed_at = parse_when(old.get("savedAt"))
+            old = None
+        elif not fresh and os.path.exists(self.path):
+            try:
+                os.replace(self.path, self.prev_path)
+            except OSError:
+                old = None
+        if old and old.get("v") != FLIGHT_VERSION:
+            old = None
+        threading.Thread(target=self._writer, name="flight-recorder", daemon=True).start()
+        return old
+
+    def add(self, rpm, temp, load):
+        r = lambda v, n: None if v is None else round(float(v), n)  # noqa: E731
+        self.samples.append([round(boot_clock(), 1), r(rpm, 1), r(temp, 1), r(load, 0)])
+        if len(self.samples) > self.keep:
+            del self.samples[0]
+
+    def doc(self, clean=False):
+        return dict(self.info, v=FLIGHT_VERSION, version=VERSION, bootId=self.boot_id, savedAt=now_iso(),
+                    savedT=round(boot_clock(), 1), trip=self.trip, cleanStop=clean, samples=list(self.samples))
+
+    def tick(self, trouble):
+        """Every poll: save when due (60 s, or 10 s while something looks wrong)."""
+        t = boot_clock()
+        if self.last_save is None or t - self.last_save >= (10 if trouble else 60):
+            self.save()
+
+    def save(self):
+        self.last_save = boot_clock()
+        with self.lock:
+            self.pending = self.doc()
+        self.wake.set()
+
+    def mark_trip(self, kind, reason):
+        """Called right AFTER the power-off is armed; the save happens on the writer thread."""
+        self.trip = {"at": now_iso(), "t": round(boot_clock(), 1), "kind": kind, "reason": reason}
+        self.save()
+
+    def climb60(self):
+        """How far the CPU temperature rose over the last minute (now minus the lowest reading)."""
+        if not self.samples or self.samples[-1][2] is None:
+            return 0.0
+        end, cur = self.samples[-1][0], self.samples[-1][2]
+        rec = [x[2] for x in self.samples if end - x[0] <= 60 and x[2] is not None]
+        return cur - min(rec) if rec else 0.0
+
+    def stop_clean(self):
+        """Normal stop (SIGTERM / test end): one last save, on this thread, marked clean."""
+        if self.stopped:
+            return
+        self.stopped = True
+        self._write(self.doc(clean=True))
+
+    def last_60s_text(self, what):
+        """The readings of the last minute, about every 10 s, for the power-off email."""
+        if not self.samples:
+            return ""
+        end = self.samples[-1][0]
+        lines, last_t = [], None
+        for t, rpm, temp, load in self.samples:
+            if end - t > 62 or (last_t is not None and t - last_t < 9.5 and t != end):
+                continue
+            last_t = t
+            lines.append(f"  {t - end:+5.0f} s   {what} {'-' if rpm is None else f'{rpm:,.0f} rpm':>10}   "
+                         f"CPU {'-' if temp is None else f'{temp:.1f} C':>7}   load {'-' if load is None else f'{load:.0f}%'}")
+        return "Readings from the last minute:\n" + "\n".join(lines) if lines else ""
+
+    def _writer(self):
+        while True:
+            self.wake.wait()
+            self.wake.clear()
+            with self.lock:
+                d, self.pending = self.pending, None
+            if d is not None and not self.stopped:
+                self._write(d)
+
+    def _write(self, d):
+        with self.io_lock:
+            if self.stopped and not d.get("cleanStop"):
+                return      # the normal-stop save already happened (or is next): never overwrite it
+            try:
+                write_file_durable(self.path, json.dumps(d, separators=(",", ":")))
+                if self.fail_hour is not None:
+                    self.fail_hour = None
+                    self.log("Power-off log: saving works again.")
+            except OSError as e:
+                h = datetime.now().strftime("%Y%m%d%H")
+                if self.fail_hour != h:
+                    self.fail_hour = h
+                    self.log(f"Power-off log: couldn't save ({e.strerror or e}) - protection is not affected.", 4)
+
+
+NOT_PROTECTING_MARK = "not-protecting-mail.json"
+
+
+def mail_not_protecting(data_dir, mail_path, key_path, log, boot_id, msgs):
+    """LoopMedic can't protect this PC (no sensors, broken settings): one email per boot, sent right away
+    (the service may not get as far as starting its normal email sender). True = sent or nothing to do."""
+    mark = os.path.join(data_dir, NOT_PROTECTING_MARK)
+    try:
+        d = read_json(mark)
+        if not isinstance(d, dict) or d.get("boot") != boot_id:
+            d = {"boot": boot_id, "tries": 0, "sent": False}
+        tries = int(_num(d.get("tries")) or 0)
+        if d.get("sent") is True or tries >= 5:
+            return True
+        m = Mail(mail_path, key_path, log)
+        if not m.on:
+            return True
+        try:
+            m._send_now(m.cur, f"LoopMedic ({socket.gethostname()}): NOT PROTECTING",
+                        "LoopMedic is running on this PC but can NOT protect it right now:\n\n" + "\n".join(msgs) +
+                        "\n\nUntil this is fixed, the PC will NOT be powered off if the cooler stops or the CPU overheats. "
+                        "You'll get another email when protection is back.")
+            d["sent"] = True
+            log('Mail: sent "NOT PROTECTING".')
+        except Exception as e:  # noqa: BLE001
+            d["tries"] = tries + 1
+            log(f'Mail: "NOT PROTECTING" not sent ({e}).')
+        write_json_durable(mark, {"boot": boot_id, "tries": d["tries"], "sent": d["sent"], "at": now_iso()})
+        return d["sent"] is True
+    except Exception as e:  # noqa: BLE001 - never in the way of anything else
+        log(f"Mail: NOT PROTECTING email error ({e!r}).")
+        return False
+
+
+def protecting_again(data_dir, mail):
+    """Protection is running normally: if a NOT PROTECTING email went out, say it's back (once)."""
+    mark = os.path.join(data_dir, NOT_PROTECTING_MARK)
+    d = read_json(mark)
+    if isinstance(d, dict) and d.get("sent") is True:
+        mail.send("Protecting again", "LoopMedic is protecting this PC again. The problem from the earlier "
+                  "\"NOT PROTECTING\" email has cleared.", True)
+    try:
+        os.remove(mark)
+    except OSError:
+        pass
+
+
+class RecordsOff:
+    """Stand-in when even a fresh power-off log / checkup can't start: they're off for this run, protection isn't."""
+    resumed_at = None
+    prev_path = ""
+
+    def climb60(self):
+        return 0.0
+
+    def last_60s_text(self, what):
+        return ""
+
+    def due(self, min_days=0):
+        return False
+
+    def __getattr__(self, name):
+        return lambda *a, **k: None
+
+
+def flight_verdict(doc):
+    """How the readings looked just before an unexpected shutdown: (code, text). Honest: 'likely', never 'caused'."""
+    samples = [s for s in (doc.get("samples") or []) if isinstance(s, list) and len(s) == 4 and isinstance(s[0], (int, float))]
+    what = str(doc.get("pumpLabel") or "pump")
+    if not samples:
+        return "nodata", "LoopMedic has no readings from just before the shutdown, so it can't tell whether heat was involved."
+    end, rpm, temp, _ = samples[-1]
+    if temp is None:
+        return "nodata", "The CPU temperature wasn't readable just before the shutdown, so LoopMedic can't tell whether heat was involved."
+    cpu_max = float(doc.get("cpuMax") or 0) or 95.0
+    watched = bool(doc.get("pumpWatched"))
+    pmin, pstop = float(doc.get("pumpMin") or 0), float(doc.get("pumpStopped") or 0)
+    recent = [s[2] for s in samples if end - s[0] <= 60 and s[2] is not None]
+    climb = temp - min(recent) if recent else 0.0
+    why = []
+    if temp >= cpu_max - 5:
+        why.append(f"the CPU was at {temp:.0f} °C (limit {cpu_max:.0f} °C)")
+    if watched and rpm is not None and rpm <= pstop:
+        why.append(f"the {what} had stopped ({rpm:,.0f} rpm)")
+    elif watched and rpm is not None and rpm < pmin:
+        why.append(f"the {what} was slow ({rpm:,.0f} rpm, warning line {pmin:,.0f})")
+    if climb >= 10:
+        why.append(f"the CPU climbed {climb:.0f} °C in the last minute")
+    if why:
+        return "heat", "Heat or the cooler was the likely cause: in the last readings " + ", and ".join(why) + "."
+    pump_ok = (not watched) or (rpm is not None and rpm >= pmin)
+    p_txt = f", {what} {rpm:,.0f} rpm" if watched and rpm is not None else ""
+    if pump_ok and temp <= cpu_max - 15:
+        return "normal", (f"Cooling looked normal right up to the last reading (CPU {temp:.0f} °C{p_txt}), "
+                          "so the cause was probably something else.")
+    return "high", f"Temperatures were high but under the limit (CPU {temp:.0f} °C, limit {cpu_max:.0f} °C{p_txt}) - heat is possible but not certain."
+
+
+def judge_shutdown(prev, loopmedic_off):
+    """What the recording from the previous boot says about how that boot ended. None = nothing to show."""
+    if not prev or prev.get("cleanStop"):
+        return None
+    if loopmedic_off:
+        return {"kind": "loopmedic", "at": loopmedic_off.get("at"), "reason": loopmedic_off.get("reason"),
+                "headline": f"LoopMedic powered this PC off: {loopmedic_off.get('reason')}"}
+    code, text = flight_verdict(prev)
+    return {"kind": "unexpected", "at": prev.get("savedAt"), "verdict": code, "verdictText": text,
+            "headline": "This PC powered off unexpectedly", "kindLine": "The PC stopped suddenly (a crash, a power cut, a reset or the power button)."}
+
+
+def log_tail(path, n=15):
+    """The last n lines of the log, read at start-up before this run writes anything: the end of the previous run."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 16384))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+        return [ln[:300] for ln in lines[-n:]]
+    except OSError:
+        return []
+
+
+def tail_until(lines, saved_at, n=15):
+    """The last n log lines written up to the recording's last save (+15 s). Drops lines from a start that came
+    before this one but never got as far as the recorder (e.g. sensors missing at boot), which happened after the
+    power-off. Lines without a time stamp go with the line above them."""
+    end = parse_when(saved_at)
+    if end is None:
+        return lines[-n:]
+    end += timedelta(seconds=15)
+    keep, last_ok = [], True
+    for ln in lines:
+        t = parse_when(ln[:19]) if len(ln) >= 19 else None
+        if t is not None:
+            last_ok = t <= end
+        if last_ok:
+            keep.append(ln)
+    return keep[-n:]
+
+
+# ----------------------------------------------------------------- monthly checkup
+# Running totals since the last report (checkup-period.json, saved hourly and on a trip) and, right after a monthly
+# self-test, a six-line report (checkups.json keeps the last 12). Peaks come from the readings the watchdog
+# believed (glitches already filtered out). The main point is proof of life: a report arriving says LoopMedic is
+# running and email works. It never changes the protection.
+CHECKUP_MIN_DAYS = 20
+
+
+def fmt_dur(s):
+    s = int(max(0, s))
+    if s < 60:
+        return f"{s} s"
+    h, m = divmod(s // 60, 60)
+    return f"{h} h {m} min" if h and m else f"{h} h" if h else f"{m} min"
+
+
+def empty_period(boot=None):
+    """A new checkup period: every field present, so nothing below can trip over a missing one."""
+    p = {"start": now_iso(), "seconds": {"on": 0.0, "paused": 0.0, "notWatching": 0.0, "notRunning": 0.0},
+         "warnings": {}, "powerOffs": [], "unexpected": []}
+    if boot:
+        p["boot"] = boot
+    return p
+
+
+class Checkup:
+    @staticmethod
+    def load(path):
+        """checkup-period.json with every field checked (anything odd is dropped, never trusted), or {}."""
+        p = read_json_capped(path, 64 * 1024) or {}
+        if not parse_when(p.get("start")):
+            return {}
+        sec = p.get("seconds") if isinstance(p.get("seconds"), dict) else {}
+        p["seconds"] = {k: max(0.0, _num(sec.get(k)) or 0.0) for k in ("on", "paused", "notWatching", "notRunning")}
+        w = p.get("warnings") if isinstance(p.get("warnings"), dict) else {}
+        p["warnings"] = {str(k)[:80]: _num(v) for k, v in w.items() if _num(v) is not None}
+        for k in ("powerOffs", "unexpected"):
+            v = p.get(k) if isinstance(p.get(k), list) else []
+            p[k] = [x for x in v if isinstance(x, dict) and isinstance(x.get("at"), str)][-20:]
+        for k, f in (("hottest", "c"), ("pumpMin", "rpm")):
+            v = p.get(k)
+            if not (isinstance(v, dict) and _num(v.get(f)) is not None):
+                p.pop(k, None)
+        for k in ("boot", "lastSeen"):
+            if not isinstance(p.get(k), str):
+                p.pop(k, None)
+        return p
+
+    def __init__(self, data_dir, log, boot_id, uptime_s, last_alive=None, fresh_files=False):
+        self.path = os.path.join(data_dir, "checkup-period.json")
+        self.reports_path = os.path.join(data_dir, "checkups.json")
+        self.log = log
+        p = {} if fresh_files else self.load(self.path)
+        fresh = not p          # first run (e.g. right after the update to 2.4.0): nothing to compare with
+        now = datetime.now()
+        self.p = p if p else empty_period()
+        sec = self.p["seconds"]
+        # time LoopMedic wasn't running while the PC was on: the same boot -> since we last saw ourselves (the
+        # power-off log's last save, every minute, or the hourly save here); a new boot -> from boot until now
+        # (a few seconds normally; minutes if the service failed to start)
+        seen = max([x for x in (parse_when(self.p.get("lastSeen")), last_alive) if x] or [None]) if not fresh else None
+        if fresh:
+            gap = 0
+        elif seen and self.p.get("boot") == boot_id and boot_id:
+            gap = (now - seen).total_seconds()
+        else:
+            gap = uptime_s
+        if 120 < gap < 40 * 86400:
+            sec["notRunning"] += gap
+            sec["on"] += gap
+        self.p["boot"] = boot_id
+        self.p["lastSeen"] = to_iso(now)
+        self.last_save = time.monotonic()
+
+    def tick(self, dt, paused, not_watching, warnings, temp, rpm, pump_ok):
+        if dt <= 0 or dt > 10:          # asleep (or a long stall): not "on" time
+            return
+        sec = self.p["seconds"]
+        sec["on"] += dt
+        if paused:
+            sec["paused"] += dt
+        elif not_watching:
+            sec["notWatching"] += dt
+        for w in warnings:
+            key = w.split(":")[0].split(" - ")[0].strip()[:80]
+            self.p["warnings"][key] = float(self.p["warnings"].get(key) or 0) + dt
+        if temp is not None and (self.p.get("hottest") is None or temp > self.p["hottest"]["c"]):
+            self.p["hottest"] = {"c": round(temp, 1), "at": now_iso()}
+        if pump_ok and rpm is not None and (self.p.get("pumpMin") is None or rpm < self.p["pumpMin"]["rpm"]):
+            self.p["pumpMin"] = {"rpm": round(rpm), "at": now_iso()}
+
+    def power_off(self, reason):
+        self.p["powerOffs"].append({"at": now_iso(), "reason": str(reason)[:200]})
+        del self.p["powerOffs"][:-20]
+        self.save()
+
+    def unexpected_shutdown(self, at):
+        self.p["unexpected"].append({"at": at})
+        del self.p["unexpected"][:-20]
+
+    def save(self):
+        self.p["lastSeen"] = now_iso()
+        self.last_save = time.monotonic()
+        try:
+            write_file_durable(self.path, json.dumps(self.p, separators=(",", ":")))
+        except OSError:
+            pass
+
+    def maybe_save(self, mono):
+        if mono - self.last_save >= 3600:
+            self.save()
+
+    def due(self, min_days=CHECKUP_MIN_DAYS):
+        start = parse_when(self.p.get("start"))
+        return bool(start and (datetime.now() - start).total_seconds() >= min_days * 86400)
+
+    def report(self, selftest, cpu_max, pump_min, what, pump_watched):
+        """Make the report, start a new period, return it."""
+        p, sec = self.p, self.p["seconds"]
+        on = max(1.0, sec["on"])
+        off_s = sec["paused"] + sec["notWatching"] + sec["notRunning"]
+        pct = max(0.0, 100.0 * (1 - off_s / on))
+        if off_s < 60:
+            l1 = f"Protected the whole time this PC was on ({fmt_dur(on)})."
+        else:
+            parts = [f"{lbl} {fmt_dur(sec[k])}" for k, lbl in (("paused", "paused"), ("notWatching", "not watching"),
+                                                               ("notRunning", "LoopMedic not running")) if sec[k] >= 60]
+            l1 = f"Protected {pct:.0f}% of the time this PC was on ({fmt_dur(on)}): " + " · ".join(parts) + "."
+        po, un = p["powerOffs"], p["unexpected"]
+        if not po and not un:
+            l2 = "Power-offs: none."
+        else:
+            bits = []
+            if po:
+                last = po[-1]
+                w = parse_when(last["at"])
+                bits.append(f"{len(po)} by LoopMedic (last {w:%b %d, %H:%M}: {last['reason']})" if w else f"{len(po)} by LoopMedic")
+            if un:
+                bits.append(f"{len(un)} unexpected")
+            l2 = "Power-offs: " + "; ".join(bits) + "."
+        warns = sorted(((k, v) for k, v in p["warnings"].items() if v >= 60), key=lambda kv: -kv[1])
+        l3 = "Warnings: none." if not warns else "Warnings: " + ", ".join(f"{k} ({fmt_dur(v)})" for k, v in warns[:4]) + "."
+        st_at = parse_when((selftest or {}).get("at"))
+        st_ok = bool((selftest or {}).get("ok"))
+        l4 = (f"Self-test: passed ({st_at:%b %d})." if st_ok else f"Self-test: FAILED ({st_at:%b %d}) - {selftest.get('detail')}.") if st_at else "Self-test: not run yet."
+        hot = p.get("hottest")
+        l5 = (f"Hottest CPU: {hot['c']:.0f} °C (limit {cpu_max:.0f} °C, {max(0, cpu_max - hot['c']):.0f} °C to spare)." if hot
+              else "Hottest CPU: no readings.")
+        cap = what[:1].upper() + what[1:]
+        pm = p.get("pumpMin")
+        if not pump_watched:
+            l6 = f"{cap}: not watched (temperature-only protection)."
+        elif pm:
+            l6 = f"{cap} never below {pm['rpm']:,.0f} rpm (warning line {pump_min:,.0f} rpm)."
+        else:
+            l6 = f"{cap}: no readings."
+        trouble_s = sec["notWatching"] + sec["notRunning"]
+        good = not po and not un and trouble_s < 3600 and not warns and st_ok
+        start = parse_when(p.get("start"))
+        now = datetime.now()
+        covered = start + (now - start) / 2 if start and start < now else now   # named for the month it covers (its middle)
+        rep = {"at": now_iso(), "from": p.get("start"), "good": good,
+               "title": f"Checkup ({covered:%B})", "lines": [l1, l2, l3, l4, l5, l6]}
+        hist = read_json_capped(self.reports_path, 128 * 1024) or {}
+        old = hist.get("reports") if isinstance(hist.get("reports"), list) else []
+        lst = [r for r in old if isinstance(r, dict)][-11:] + [rep]
+        try:
+            write_file_durable(self.reports_path, json.dumps({"reports": lst}, separators=(",", ":")))
+        except OSError:
+            pass
+        self.p = empty_period(p.get("boot"))
+        self.save()
+        return rep
+
+
+def count_not_protecting(data_dir, boot_id, uptime_s):
+    """LoopMedic is running but can't protect (no sensors, broken settings): add the time since it last counted
+    (same boot) or since boot (new boot) to "not watching", so the next checkup can't say "protected the whole
+    time". Called at that start and then every minute. Never raises."""
+    try:
+        path = os.path.join(data_dir, "checkup-period.json")
+        p = Checkup.load(path) or empty_period()
+        now = datetime.now()
+        seen = parse_when(p.get("lastSeen"))
+        gap = (now - seen).total_seconds() if seen and boot_id and p.get("boot") == boot_id else uptime_s
+        if 0 < gap < 40 * 86400:
+            p["seconds"]["notWatching"] += gap
+            p["seconds"]["on"] += gap
+        p["boot"], p["lastSeen"] = boot_id, to_iso(now)
+        write_file_durable(path, json.dumps(p, separators=(",", ":")))
+    except Exception:  # noqa: BLE001 - only a count; never in the way
+        pass
+
+
+def latest_checkup(data_dir):
+    d = read_json_capped(os.path.join(data_dir, "checkups.json"), 128 * 1024) or {}
+    lst = [r for r in (d.get("reports") if isinstance(d.get("reports"), list) else []) if isinstance(r, dict)]
+    r = lst[-1] if lst else None
+    if not r or not isinstance(r.get("lines"), list) or not isinstance(r.get("title"), str):
+        return None
+    return dict(r, lines=[str(x)[:300] for x in r["lines"][:12]])
 
 
 # ----------------------------------------------------------------- email alerts (optional, your own mail server)
@@ -672,7 +1215,7 @@ class Mail:
 
     def test_body(self):
         return (f"This is a test email from LoopMedic on {socket.gethostname()}.\n\nEmail alerts work. You'll get an email when LoopMedic "
-                "is about to power this PC off, when it's back on after that, when a warning starts or clears, and if the monthly self-test fails.")
+                "is about to power this PC off, when it's back on after that, when a warning starts or clears, if the monthly self-test fails, and if it can't protect this PC at all.")
 
     def test_now(self):
         if not self.cur:
@@ -775,7 +1318,7 @@ class Mail:
             port = -1
         s = {"server": str(d.get("Server") or "").strip(), "port": port, "security": str(d.get("Security") or "starttls").strip().lower(),
              "user": str(d.get("Username") or "").strip(), "from": str(d.get("From") or "").strip(), "to": str(d.get("To") or "").strip(),
-             "password": ""}
+             "password": "", "monthly": d.get("MonthlyCheckup") is True}
         s["from"] = s["from"] or s["user"]
         if d.get("PasswordProtected"):
             try:
@@ -995,9 +1538,11 @@ def main(argv=None):
     ap.add_argument("--mail", default="/etc/loopmedic/mail.json", help="email alert settings (optional)")
     ap.add_argument("--mail-check-seconds", type=float, default=60, help="date check for mail.json changes inotify missed")
     ap.add_argument("--test-mail", action="store_true", help="send one test email now and exit")
+    ap.add_argument("--checkup-min-days", type=float, default=CHECKUP_MIN_DAYS, help="tests: shortest period for a monthly checkup")
     a = ap.parse_args(argv)
 
     log = Log(a.log)
+    prev_tail = log_tail(a.log, 60)   # the end of the previous run, read before this run writes anything
     for d in (a.state_dir, a.data_dir):
         try:
             os.makedirs(d, exist_ok=True)
@@ -1014,13 +1559,35 @@ def main(argv=None):
     def hold_degraded(msgs, code):
         """Nothing can be watched: keep telling the tray why (it would otherwise just say Offline)."""
         log("NOT PROTECTING: " + " | ".join(msgs), 3)
+        bid = read_boot_id(a.proc)
+        count_not_protecting(a.data_dir, bid, boot_clock())      # for the monthly checkup
         if test_mode:
             write_status(status_path, {"at": now_iso(), "state": "DEGRADED", "version": VERSION, "degraded": msgs, "fans": []})
+            mail_not_protecting(a.data_dir, a.mail, mail_key, log, bid, msgs)
             return code
+
+        def mail_tries():   # in the background: the watchdog keep-alive below must never wait on a mail server
+            for _ in range(5):
+                if mail_not_protecting(a.data_dir, a.mail, mail_key, log, bid, msgs):
+                    return
+                time.sleep(120)
+        threading.Thread(target=mail_tries, daemon=True, name="mail").start()
+
+        def on_term_degraded(signum, frame):
+            count_not_protecting(a.data_dir, bid, boot_clock())
+            raise SystemExit(0)
+        try:
+            signal.signal(signal.SIGTERM, on_term_degraded)
+        except (ValueError, OSError):
+            pass
         sd_notify("READY=1")
+        last_count = time.monotonic()
         while True:
             write_status(status_path, {"at": now_iso(), "state": "DEGRADED", "version": VERSION, "degraded": msgs, "fans": []})
             sd_notify("WATCHDOG=1")
+            if time.monotonic() - last_count >= 60:
+                last_count = time.monotonic()
+                count_not_protecting(a.data_dir, bid, boot_clock())
             time.sleep(2)
 
     # ---- config
@@ -1103,6 +1670,23 @@ def main(argv=None):
             cpu_hot_s = float(known[1])
         log(f"CpuMaxTempC was off or out of range - the temperature trip can't be turned off; using {cpu_max:g} C "
             f"({known[2] + ' table' if known else 'fallback'}).")
+    # Timing limits: the ranges setup accepts, enforced here too, so a hand edit (CpuHotSeconds: 999999)
+    # can't quietly switch a trip off. Only the slow end is limited - a quicker trip is never changed.
+    def limit(name, value, hi, lo=None):
+        v = min(value, hi) if lo is None else min(max(value, lo), hi)
+        if v != value:
+            log(f"{name} = {value:g} is outside the safe range - using {v:g}.", 4)
+        return v
+    pump_fail_s = limit("PumpFailSeconds", pump_fail_s, 120)
+    pump_fail_cool_s = limit("PumpFailSecondsCool", pump_fail_cool_s, 600)
+    cpu_hot_s = limit("CpuHotSeconds", cpu_hot_s, 300)
+    cool_cpu_c = limit("CoolCpuTempC", cool_cpu_c, min(90, cpu_max - 5))
+    pump_stopped = limit("PumpStoppedRpm", pump_stopped, 1000, 0)
+    poll_s = limit("PollSeconds", poll_s, 10)
+    grace_s = limit("StartupGraceSeconds", grace_s, 120)
+    delay_s = int(limit("ShutdownDelaySeconds", delay_s, 120))
+    hot_delay_s = int(limit("HotShutdownDelaySeconds", hot_delay_s, min(60, delay_s)))
+    rearm_s = limit("RearmSeconds", rearm_s, 3600)
     temp_check = cpu_temp is not None
     # A pump that has read "stopped" since boot isn't trusted (a misplugged speed cable reads 0 too), so the normal
     # pump trip waits for one good reading. Second path: it trips anyway if the CPU confirms the cooler is dead -
@@ -1151,9 +1735,12 @@ def main(argv=None):
 
     # ---- email alerts (optional: mail.json)
     mail = Mail(a.mail, mail_key, log, a.mail_check_seconds).start()
+    if not simulating:
+        protecting_again(a.data_dir, mail)
 
     # ---- why did the PC turn off last time?
     last_off = read_json(last_off_path)
+    fresh_off = dict(last_off) if last_off and last_off.get("armed") and not last_off.get("reported") else None
     if last_off and last_off.get("armed") and not last_off.get("reported"):
         log(f"Last power-off by LoopMedic: {last_off.get('at')} - {last_off.get('reason')}", 4)
         mail.send("PC back on after a power-off", f"This PC is running again after LoopMedic powered it off.\n\n"
@@ -1169,6 +1756,70 @@ def main(argv=None):
     if never_spun_guard:
         log(f"Last power-off was for a {pw} that never spun. Not powering off again for that until the {pw} spins "
             "(the CPU trip still works).", 4)
+
+    # ---- power-off log: move the previous boot's recording aside FIRST, then judge how that boot ended
+    boot_id = read_boot_id(a.proc)
+    flight_info = {"pumpLabel": pw, "pumpWatched": bool(pump or simulating), "pumpMin": pump_min, "pumpStopped": pump_stopped, "cpuMax": cpu_max}
+    try:
+        recorder = Recorder(a.data_dir, log, poll_s, boot_id, flight_info)
+        prev = recorder.start()
+    except Exception as e:  # noqa: BLE001 - a damaged file must never stop protection: set it aside, start fresh
+        log(f"Power-off log: flight.json was damaged ({e!r}) - kept as flight.json.bad, starting a new one. Protection is not affected.", 4)
+        set_aside(os.path.join(a.data_dir, "flight.json"))
+        try:
+            recorder = Recorder(a.data_dir, log, poll_s, boot_id, flight_info)
+            prev = recorder.start(fresh=True)
+        except Exception as e2:  # noqa: BLE001
+            log(f"Power-off log is off for this run ({e2!r}). Protection is not affected.", 4)
+            recorder, prev = RecordsOff(), None
+    last_shutdown = None
+    if prev is not None:
+        try:
+            last_shutdown = judge_shutdown(prev, fresh_off)
+        except Exception as e:  # noqa: BLE001 - an odd recording: no verdict, nothing else changes
+            log(f"Power-off log: couldn't judge the last shutdown ({e!r}).", 4)
+            last_shutdown = None
+        if last_shutdown:
+            prev["shutdown"] = last_shutdown
+            prev["logTail"] = tail_until(prev_tail, prev.get("savedAt"))
+            try:
+                write_file_durable(recorder.prev_path, json.dumps(prev, separators=(",", ":")))
+            except OSError:
+                pass
+            if last_shutdown["kind"] == "unexpected":
+                log(f"The PC powered off unexpectedly last time (no normal stop recorded, last reading {prev.get('savedAt')}). "
+                    + last_shutdown["verdictText"], 4)
+    else:
+        kept = read_json_capped(recorder.prev_path) if recorder.prev_path else None
+        last_shutdown = kept.get("shutdown") if kept and isinstance(kept.get("shutdown"), dict) else None
+        if last_shutdown and not isinstance(last_shutdown.get("kind"), str):
+            last_shutdown = None
+    try:
+        checkup = Checkup(a.data_dir, log, boot_id, boot_clock(), recorder.resumed_at)
+    except Exception as e:  # noqa: BLE001 - same rule as above
+        log(f"Monthly checkup: checkup-period.json was damaged ({e!r}) - kept as .bad, starting a new period. Protection is not affected.", 4)
+        set_aside(os.path.join(a.data_dir, "checkup-period.json"))
+        try:
+            checkup = Checkup(a.data_dir, log, boot_id, boot_clock(), recorder.resumed_at, fresh_files=True)
+        except Exception as e2:  # noqa: BLE001
+            log(f"Monthly checkup is off for this run ({e2!r}). Protection is not affected.", 4)
+            checkup = RecordsOff()
+    if prev is not None and last_shutdown and last_shutdown["kind"] == "unexpected":
+        checkup.unexpected_shutdown(last_shutdown.get("at"))
+    checkup.save()
+    latest_rep = latest_checkup(a.data_dir)
+    recorder_err = False
+
+    def on_term(signum, frame):
+        """systemd stop / shutdown: one last clean save, then exit."""
+        recorder.stop_clean()
+        checkup.save()
+        raise SystemExit(0)
+
+    try:
+        signal.signal(signal.SIGTERM, on_term)
+    except (ValueError, OSError):
+        pass
 
     sd_notify("READY=1")
     power = PowerOff(log)
@@ -1207,10 +1858,23 @@ def main(argv=None):
     # ("EarlyWarning": true). Only with a real pump/fan sensor, never in simulations.
     health = None
     if pump and not simulating and cfg.get("EarlyWarning") is True:
-        health = Health(a.data_dir, a.control_dir, pw, log, num("HealthSampleMinutes", 20), num("HealthLearnDays", 5),
-                        num("HealthRecentDays", 3), num("HealthWarnPercent", 12), num("HealthMinReadings", 60),
-                        lambda kind, text: mail.send(f"Early warning: {pw} slowing down" if kind == "warn" else f"{pw} speed back to normal", text))
-        health.analyze(datetime.now())
+        def make_health():
+            h = Health(a.data_dir, a.control_dir, pw, log, num("HealthSampleMinutes", 20), num("HealthLearnDays", 5),
+                       num("HealthRecentDays", 3), num("HealthWarnPercent", 12), num("HealthMinReadings", 60),
+                       lambda kind, text: mail.send(f"Early warning: {pw} slowing down" if kind == "warn" else f"{pw} speed back to normal", text))
+            h.analyze(datetime.now())
+            return h
+        try:
+            health = make_health()
+        except Exception as e:  # noqa: BLE001 - a damaged file must never stop protection
+            log(f"Early warning: its files were damaged ({e!r}) - kept as .bad, learning again. Protection is not affected.", 4)
+            set_aside(os.path.join(a.data_dir, "health.json"))
+            set_aside(os.path.join(a.data_dir, "health-samples.jsonl"))
+            try:
+                health = make_health()
+            except Exception as e2:  # noqa: BLE001
+                log(f"Early warning switched off for this run ({e2!r}). Protection is not affected.", 4)
+                health = None
     cpu_load = CpuLoad(a.proc)
     last_wake = started
     last_mail_test = datetime.now()
@@ -1244,9 +1908,17 @@ def main(argv=None):
             # written now (the systemd timer does the power-off, not us): read after the restart
             write_json_durable(last_off_path, {"at": now_iso(), "reason": reason, "kind": kind, "armed": True, "reported": False})
         power.arm(delay, dry)
-        if kind != "test":   # sent in the background - never holds up the countdown
+        if kind != "test":   # all of this AFTER the power-off is armed, and in the background - never holds up the countdown
+            minute = ""
+            try:
+                recorder.mark_trip(kind, reason)
+                if not dry:
+                    checkup.power_off(reason)
+                minute = recorder.last_60s_text(pw)
+            except Exception as e:  # noqa: BLE001 - the power-off is already armed; this is only the log
+                log(f"Power-off log error (the power-off is still armed): {e!r}", 4)
             mail.send(("DRY RUN - " if dry else "") + "POWERING OFF", f"LoopMedic tripped: {reason}.\n\nThe PC powers off in {delay} s "
-                      f"unless someone cancels it at the PC ({datetime.now():%Y-%m-%d %H:%M:%S}).", True)
+                      f"unless someone cancels it at the PC ({datetime.now():%Y-%m-%d %H:%M:%S})." + ("\n\n" + minute if minute else ""), True)
 
     def jump_log(text, now):
         nonlocal jump_hour, jump_count
@@ -1350,6 +2022,8 @@ def main(argv=None):
                 last_heartbeat, max_temp, min_rpm, max_rpm, glitches = mono, None, None, None, 0
             if end_now:
                 log("Test duration reached - exiting.")
+                recorder.stop_clean()
+                checkup.save()
                 return 0
 
             # --- requests from the tray app
@@ -1359,7 +2033,7 @@ def main(argv=None):
             if pr and pr[1] != pause_mtime:
                 pause_mtime = pr[1]
                 if pr[1] <= now + timedelta(minutes=5):
-                    until = min(pr[0], pr[1] + timedelta(hours=2))
+                    until = min(pr[0], pr[1] + timedelta(minutes=30))
                     remaining = (until - now).total_seconds()
                     pause_end_mono = mono + remaining if remaining > 0 else 0.0
                     pause_until_wall = until if remaining > 0 else None
@@ -1542,6 +2216,15 @@ def main(argv=None):
                               "Reinstall it.", True)
                     selftest_problem = f"Monthly self-test FAILED: {detail}. LoopMedic may not be able to power off. Reinstall."
                     next_selftest = mono + min(24 * 3600, a.selftest_interval_hours * 3600)
+                # monthly checkup, right after the self-test so it always carries a fresh result
+                if checkup.due(a.checkup_min_days):
+                    latest_rep = checkup.report(selftest, cpu_max, pump_min, pw, bool(pump or simulating))
+                    verdict = "all good" if latest_rep["good"] else "needs a look"
+                    log(f"Monthly checkup: {verdict}. " + " ".join(latest_rep["lines"]), 6 if latest_rep["good"] else 4)
+                    if mail.on and (mail.cur or {}).get("monthly"):
+                        mail.send(f"Monthly checkup: {verdict}", "\n".join(latest_rep["lines"]) +
+                                  "\n\nLoopMedic is running on this PC. This email comes once a month (\"MonthlyCheckup\" in mail.json).",
+                                  not latest_rep["good"])
 
             # --- email: mail.json changed? (cheap: inotify + a date check once a minute); tray test request
             mail.poll(mono)
@@ -1556,10 +2239,32 @@ def main(argv=None):
 
             # --- early warning: health samples (warning only, never a trip)
             if health:
-                settled = elapsed >= health_warmup and mono - last_wake >= health_warmup
-                if settled and not paused and not trip and pump_ever_ok and pump_bad_since is None and rpm is not None and rpm > pump_stopped:
-                    health.add(rpm, temp, load)
-                health.tick(now, mono)
+                try:
+                    settled = elapsed >= health_warmup and mono - last_wake >= health_warmup
+                    if settled and not paused and not trip and pump_ever_ok and pump_bad_since is None and rpm is not None and rpm > pump_stopped:
+                        health.add(rpm, temp, load)
+                    health.tick(now, mono)
+                except Exception as e:  # noqa: BLE001 - warning only: switch it off rather than fail every loop
+                    log(f"Early warning error - switched off until LoopMedic restarts ({e!r}). Protection is not affected.", 3)
+                    health = None
+
+            # --- power-off log + monthly checkup (they only record; they never change the protection, and a
+            # problem in them can't stop this loop: the checks above have already run, the status below still runs)
+            try:
+                recorder.add(rpm, temp, load)
+                near_limit = temp_check and temp is not None and temp >= cpu_max - 10
+                slow = bool((pump or simulating) and pump_ever_ok and rpm is not None and rpm < pump_min)
+                trouble = bool(trip or pump_bad_since is not None or hot_since is not None or never_spun_since is not None
+                               or near_limit or slow or recorder.climb60() >= 10)
+                recorder.tick(trouble)
+                not_watching = any(("NOT watched" in d or "not responding" in d or "could NOT power off" in d or "self-test FAILED" in d)
+                                   for d in degraded)
+                checkup.tick(gap, paused, not_watching, degraded, temp, rpm, pump_ever_ok and not trip)
+                checkup.maybe_save(mono)
+            except Exception as e:  # noqa: BLE001
+                if not recorder_err:
+                    recorder_err = True
+                    log(f"Power-off log / checkup error (protection not affected): {e!r}", 4)
 
             # --- status for the tray app
             state = "ARMED"
@@ -1601,11 +2306,18 @@ def main(argv=None):
                 "earlyWarning": health is not None,
                 # early warning: the tray shows it once as a notification (never in the panel)
                 "healthWarning": health.status() if health else None,
+                # power-off log: shown by the tray for a day after the shutdown ("View log")
+                "lastShutdown": last_shutdown if last_shutdown and parse_when(last_shutdown.get("at"))
+                and (now - parse_when(last_shutdown.get("at"))).total_seconds() < 24 * 3600 else None,
+                "checkup": {k: latest_rep.get(k) for k in ("at", "title", "good", "lines")} if latest_rep else None,
                 "fans": [{"name": f.label, "rpm": rpm if (pump and f.id == pump.id) else f.read(), "pump": bool(pump and f.id == pump.id)} for f in fans],
             })
             sd_notify("WATCHDOG=1")
         except Exception as e:  # noqa: BLE001 - the watchdog must keep running
-            log(f"Loop error (continuing): {e!r}", 3)
+            tb = e.__traceback__
+            while tb and tb.tb_next:
+                tb = tb.tb_next
+            log(f"Loop error (continuing): {e!r}" + (f" at line {tb.tb_lineno}" if tb else ""), 3)
 
 
 if __name__ == "__main__":

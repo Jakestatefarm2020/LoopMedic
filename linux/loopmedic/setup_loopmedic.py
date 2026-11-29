@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-LoopMedic for Linux - guided setup. by Jacob Stiltner, (c) 2026
+LoopMedic for Linux - guided setup. by Jake, (c) 2026
 Start it with ./install.sh (as your normal user; it asks for sudo when needed).
 
 Steps: tray dependency -> motherboard sensors (adds the nct6683 'force=1'
@@ -42,7 +42,9 @@ MAIL_TEMPLATE = """{
   "Username": "",
   "Password": "",
   "From": "",
-  "To": ""
+  "To": "",
+  "_monthly": "MonthlyCheckup true = also a short report once a month (the subject says all good or needs a look).",
+  "MonthlyCheckup": false
 }
 """
 CONTROL = "/var/lib/loopmedic/control"
@@ -74,9 +76,11 @@ def yes_no(q):
             return False
 
 
-def sudo(args, input_text=None, check=True):
+def sudo(args, input_text=None, check=True, quiet=False):
     # already root (the tray's update runs this through pkexec): run directly
-    r = subprocess.run(args if os.geteuid() == 0 else ["sudo"] + args, input=input_text, text=True)
+    # quiet: hide the command's own error text (stopping a timer that isn't there prints a harmless "not loaded")
+    r = subprocess.run(args if os.geteuid() == 0 else ["sudo"] + args, input=input_text, text=True,
+                       stderr=subprocess.DEVNULL if quiet else None)
     if check and r.returncode != 0:
         raise RuntimeError(f"'sudo {' '.join(args)}' failed (code {r.returncode})")
     return r.returncode
@@ -213,17 +217,18 @@ def choose_limit(cpu):
     say(why)
     say("The temperature check can't be turned off - it's the backup if the pump reading ever fails.", "dim")
     while True:
-        ans = input(f"Enter = {trip:g} C, a number (60-105), or 'l' to pick your CPU family from a list: ").strip().lower()
+        ans = input(f"Press Enter for {trip:g}, type your own limit (60-105), or L for a list: ").strip().lower()
         if not ans:
             return trip, hot_s
-        if ans.isdigit() and 60 <= int(ans) <= 105:
-            return float(ans), hot_s
+        m = re.fullmatch(r"(\d{2,3})\s*c?", ans)     # 80, 80c and 80 c all mean 80
+        if m and 60 <= int(m.group(1)) <= 105:
+            return float(m.group(1)), hot_s
         if ans == "l":
             chips = chip_table().get("chips", [])
             for i, e in enumerate(chips, 1):
                 t, hs, _ = describe_chip(e)
                 say(f"  {i:>2}. {e['family']:<28} max {e['tjmax']:>3} C  -> trip {t:g} C for {hs:g} s")
-            pick = input("Number (Enter = back): ").strip()
+            pick = input("Number (press Enter to go back): ").strip()
             if pick.isdigit() and 1 <= int(pick) <= len(chips):
                 t, hs, why = describe_chip(chips[int(pick) - 1])
                 say(why)
@@ -240,10 +245,40 @@ def likely_pump(fans):
     return in_range[0] if len(in_range) == 1 else None
 
 
+def live_answer(fans, guess, what, prompt):
+    """Shows the fan list and asks the question; while it waits, the speeds update every second
+    (change the pump speed in your cooler app and watch the number move). Plain list if it can't redraw."""
+    def line(i, f):
+        hint = f"   {C['green']}<- looks like the {what}{C['x']}" if f is guess else ""
+        return f"  {i:>2}. {f.label:<22} {f.read() or 0:>7,.0f} rpm{hint}"
+    say("Fan speeds on your motherboard (live):")
+    for i, f in enumerate(fans, 1):
+        say(line(i, f))
+    say(f"   0. My {what} is not on a motherboard header (temperature-only protection)")
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return sys.stdin.readline()
+    import select
+    up = len(fans) + 1
+    while True:
+        ready, _, _ = select.select([sys.stdin], [], [], 1.0)
+        if ready:
+            return sys.stdin.readline()
+        # save the cursor (on the answer line, after anything typed so far), redraw the speeds above it, restore
+        out = ["\0337", f"\033[{up}A\r"]
+        for i, f in enumerate(fans, 1):
+            out.append(f"\033[2K{line(i, f)}\n")
+        out.append("\0338")
+        sys.stdout.write("".join(out))
+        sys.stdout.flush()
+
+
 def pick_pump(fans, air=False):
     if not fans:
         return None
     what = "CPU fan" if air else "pump"
+    fans = sorted(fans, key=lambda f: -(f.read() or 0))    # fastest on top (the order stays put while you look)
     if air:
         named = [f for f in fans if re.search(r"cpu", f.label, re.I) and (f.read() or 0) > 150]
         guess = named[0] if len(named) == 1 else None
@@ -255,28 +290,10 @@ def pick_pump(fans, air=False):
         say("to the motherboard. If yours is one of them, choose 0: LoopMedic then protects with the CPU")
         say("temperature only (still a real safety net, just a slower one).")
     while True:
-        say("Fan sensors on your motherboard right now:")
-        for i, f in enumerate(fans, 1):
-            v = f.read() or 0
-            hint = f"   {C['green']}<- looks like the {what}{C['x']}" if f is guess else ""
-            say(f"  {i:>2}. {f.label:<22} {v:>7,.0f} rpm   {C['dim']}[{f.chip} {f.chan}]{C['x']}{hint}")
-        say(f"   0. My {what} is not on a motherboard header (temperature-only protection)")
-        say(f"   w. Watch them live for 20 s (change the {what} speed while watching)")
-        say()
-        say(f"How to spot the {what}:", "bold")
-        if air:
-            say(" - The cooler fan is plugged into the header labelled CPU_FAN (sometimes CPU_OPT for a second fan).")
-            say(" - CPU fans usually spin at 400-2,000 rpm. Entries reading 0 are empty headers.")
-        else:
-            say(" - The AIO's pump-speed cable usually goes to a header labelled PUMP_FAN1 / AIO_PUMP / CPU_FAN.")
-            say(" - Pumps usually spin at 1,500-4,000 rpm. Entries reading 0 are empty headers.")
         default = str(fans.index(guess) + 1) if guess else ""
-        a = input(f"Which number is your {what}?{' (Enter = ' + default + ')' if default else ''} ").strip().lower()
+        a = live_answer(fans, guess, what, f"Which number is your {what}?{' (press Enter for ' + default + ')' if default else ''} ").strip().lower()
         if not a and default:
             a = default
-        if a == "w":
-            watch(20)
-            continue
         if not a.isdigit() or int(a) > len(fans):
             continue
         n = int(a)
@@ -326,7 +343,7 @@ def dry_run_test(cfg_path, has_pump, what="pump"):
 
 def unit_text():
     return f"""[Unit]
-Description=LoopMedic - powers off if the AIO pump stops or the CPU overheats (by Jacob Stiltner)
+Description=LoopMedic - powers off if the AIO pump stops or the CPU overheats (by Jake)
 After=systemd-modules-load.service
 
 StartLimitIntervalSec=0
@@ -360,7 +377,7 @@ def desktop_text():
     return f"""[Desktop Entry]
 Type=Application
 Name=LoopMedic
-Comment=AIO pump / CPU temperature guard (tray icon) - by Jacob Stiltner
+Comment=AIO pump / CPU temperature guard (tray icon) - by Jake
 Exec=/usr/bin/python3 {OPT}/loopmedic_tray.py
 Icon=security-high
 Terminal=false
@@ -388,7 +405,7 @@ def remove_pumpguard(keep_records=True):
         return
     subprocess.run(["pkill", "-u", getpass.getuser(), "-f", "/opt/pumpguard/pumpguard_tray.py"], stderr=subprocess.DEVNULL)
     sudo(["systemctl", "disable", "--now", "pumpguard.service"], check=False)
-    sudo(["systemctl", "stop", "pumpguard-poweroff.timer", "pumpguard-poweroff.service"], check=False)
+    sudo(["systemctl", "stop", "pumpguard-poweroff.timer", "pumpguard-poweroff.service"], check=False, quiet=True)
     sudo(["rm", "-f", "/etc/systemd/system/pumpguard.service"], check=False)
     sudo(["systemctl", "daemon-reload"], check=False)
     if keep_records:
@@ -426,7 +443,7 @@ def setup_mail():
         old = json.loads(r.stdout) if r and r.returncode == 0 else None
     except (ValueError, OSError):
         old = None
-    say("LoopMedic can email you when it powers this PC off, when a warning starts or clears, and if its self-test fails.")
+    say("LoopMedic can email you when it powers this PC off, when a warning starts or clears, if its self-test fails, and if it can't protect this PC at all.")
     say("This needs a mail server you can send through (SMTP), e.g. your email provider's, with an app password.")
     q = (f"Email alerts are already on (to {old.get('To')}). Change them?" if isinstance(old, dict) and old.get("Enabled") is True
          else f"Set up a mail server for alerts? You can do this later by editing {ETC_MAIL}")
@@ -436,7 +453,7 @@ def setup_mail():
     import getpass as gp
     while True:
         server = input("Mail server (e.g. smtp.gmail.com): ").strip()
-        p = input("Port (Enter = 587): ").strip()
+        p = input("Port (press Enter for 587): ").strip()
         port = int(p) if p.isdigit() else 587
         if port == 465:
             say("Port 465 (SSL) is not supported - most providers also offer 587.", "yellow")
@@ -444,12 +461,14 @@ def setup_mail():
         security = "none" if port == 25 and not yes_no("Use encryption (STARTTLS)? Say n only for a local relay") else "starttls"
         user = input("User name (usually your email address): ").strip()
         password = gp.getpass("Password or app password (hidden): ")
-        to = input(f"Send alerts to (Enter = {user}): ").strip() or user
+        to = input(f"Send alerts to (press Enter for {user}): ").strip() or user
+        monthly = yes_no("Also email a short monthly checkup? (6 lines, once a month - proof LoopMedic is running and email works)")
         mail = {"_read_me": "LoopMedic email alerts. Edit with: sudo nano /etc/loopmedic/mail.json - LoopMedic picks up changes within seconds. "
                             "To change the password, type it into Password as plain text - LoopMedic obfuscates it straight away (root can still recover it: use an app password).",
                 "_security": "starttls = port 587 (most providers). none = port 25 (a local relay with no encryption). Port 465 (SSL) is not supported.",
+                "_monthly": "MonthlyCheckup true = a short report once a month (the subject says 'all good' or 'needs a look').",
                 "Enabled": True, "Server": server, "Port": port, "Security": security, "Username": user, "Password": password,
-                "From": user, "To": to}
+                "From": user, "To": to, "MonthlyCheckup": monthly}
         text = json.dumps(mail, indent=2) + "\n"
         say("Sending a test email...")
         tmp = tempfile.mkdtemp(prefix="loopmedic-mail-test-")
@@ -477,7 +496,7 @@ def install(cfg_path, with_tray, mail_text=None):
     group = grp.getgrgid(os.getgid()).gr_name
     stop_tray()
     remove_pumpguard()
-    sudo(["systemctl", "stop", "loopmedic.service"], check=False)
+    sudo(["systemctl", "stop", "loopmedic.service"], check=False, quiet=True)   # not installed yet = harmless "not loaded"
     sudo(["install", "-d", "-m", "755", OPT, os.path.dirname(ETC_CFG), "/var/lib/loopmedic"])
     sudo(["install", "-m", "644", os.path.join(HERE, "loopmedic.py"), os.path.join(HERE, "loopmedic_tray.py"), LIMITS, OPT])
     sudo(["install", "-m", "644", cfg_path, ETC_CFG])
@@ -532,7 +551,7 @@ def update_as_root(user, group, allow_downgrade=False):
     tmp = tempfile.NamedTemporaryFile("w", delete=False, suffix=".json")
     json.dump(mine, tmp, indent=2)
     tmp.close()
-    sudo(["systemctl", "stop", "loopmedic.service"], check=False)
+    sudo(["systemctl", "stop", "loopmedic.service"], check=False, quiet=True)   # not installed yet = harmless "not loaded"
     sudo(["install", "-m", "644", os.path.join(HERE, "loopmedic.py"), os.path.join(HERE, "loopmedic_tray.py"), LIMITS, OPT])
     sudo(["install", "-m", "644", tmp.name, ETC_CFG])
     os.remove(tmp.name)
@@ -550,7 +569,7 @@ def uninstall():
     stop_tray()
     remove_pumpguard(keep_records=False)
     sudo(["systemctl", "disable", "--now", "loopmedic.service"], check=False)
-    sudo(["systemctl", "stop", f"{pg.TIMER_UNIT}.timer", f"{pg.TIMER_UNIT}.service"], check=False)
+    sudo(["systemctl", "stop", f"{pg.TIMER_UNIT}.timer", f"{pg.TIMER_UNIT}.service"], check=False, quiet=True)
     sudo(["rm", "-f", UNIT], check=False)
     sudo(["systemctl", "daemon-reload"], check=False)
     sudo(["rm", "-rf", OPT, os.path.dirname(ETC_CFG), "/var/lib/loopmedic", "/var/log/loopmedic"], check=False)
@@ -592,7 +611,7 @@ def main():
         return 0
 
     say("LoopMedic setup: powers the PC off if the AIO pump (or CPU fan) stops or the CPU overheats.", "bold")
-    say("by Jacob Stiltner", "dim")
+    say("by Jake", "dim")
     if not shutil.which("systemctl"):
         say("This needs systemd (systemctl). Setup stopped.", "red")
         return 1
@@ -642,7 +661,7 @@ def main():
         say("   1. An AIO or custom water loop (it has a pump)")
         say("   2. An air cooler (a heatsink with a fan)")
         while True:
-            c = input("Number (Enter = 1): ").strip()
+            c = input("Number (press Enter for 1): ").strip()
             if c in ("", "1", "2"):
                 air = c == "2"
                 break
@@ -695,6 +714,17 @@ def main():
     step("5/6  Email alerts (optional)")
     mail_text = setup_mail()
 
+    say()
+    say("That's all the questions.", "bold")
+    if not yes_no("Run the safe test and install LoopMedic (service + tray icon) so it runs at every boot?"):
+        say("Not installed. Run ./install.sh again whenever you are ready.")
+        return 0
+    # ask for the sudo password now, so the install doesn't stop for it after the test
+    if os.geteuid() != 0 and subprocess.run(["sudo", "-v"]).returncode != 0:
+        say("sudo didn't work - not installed. Run ./install.sh again.", "red")
+        return 1
+    say("You can leave it now: the test takes about 70 seconds and the install follows on its own.", "dim")
+
     step("6/6  Safe test, then install")
     if not dry_run_test(cfg_path, pump is not None, what):
         say("TEST FAILED: LoopMedic did not react. Not installing. Send the lines above to whoever gave you this.", "red")
@@ -702,9 +732,6 @@ def main():
     if pump:
         say(f"TEST PASSED: LoopMedic reacted to a dead {what} (and would have powered off).", "green")
     say()
-    if not yes_no("Install LoopMedic (service + tray icon) so it runs at every boot?"):
-        say("Not installed. Run ./install.sh again whenever you are ready.")
-        return 0
     install(cfg_path, with_tray, mail_text)
     say()
     say("Done. LoopMedic is running.", "green")

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# LoopMedic for Linux - by Jacob Stiltner, (c) 2026
+# LoopMedic for Linux - by Jake, (c) 2026
 # Guided setup + install. Run as your normal user:  ./install.sh   (it asks for sudo when needed)
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"

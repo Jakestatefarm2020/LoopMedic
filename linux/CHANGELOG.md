@@ -2,6 +2,47 @@
 
 LoopMedic for Linux. The Windows version (../windows) keeps the same version numbers and rules.
 
+## 2.4.0 — 2026-11-29
+
+- **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and
+  after that setup runs to the end on its own. The fan list is live (speeds update every second, fastest on
+  top), so you can change the pump speed in your cooler app and see which number moves. The CPU limit
+  question is plainer ("Press Enter for 85, type your own limit..."), and 80, 80c and 80 c all work.
+- Setup asks for the sudo password before the test, so the install doesn't stop for it afterwards.
+- **Power-off log.** LoopMedic keeps the last ~5 minutes of pump speed, CPU temperature and CPU load (one
+  reading every ~2 s, in memory) and saves them to disk every 60 s, every 10 s while something is wrong, and
+  at once when it starts a power-off. After the PC comes back, tray > **Last power-off log** (or **View log**
+  in the panel) shows both graphs with the trip and warning lines, where it went wrong, and the last log
+  lines. The power-off email now includes the last minute of readings. Saving is done off the protection
+  loop; a disk problem is logged once an hour and never affects protection.
+- **Unexpected shutdowns.** If the PC went off without a normal shutdown (a crash, a power cut, a reset or the
+  power button), the next start says so once (notification + panel note for a day) with a plain verdict from
+  the saved readings: heat/cooler likely, probably not heat, not clear, or not enough data.
+  On Linux, a normal stop (shutdown, restart, `systemctl stop`) is recorded when the service gets SIGTERM;
+  a new boot with no such mark is unexpected.
+- **Monthly checkup.** Right after the monthly self-test, a six-line report on the last month: protected the
+  whole time (or how long it was paused / not watching / not running), power-offs, warnings, self-test, the
+  hottest CPU and the slowest pump. Tray > **Last checkup**; a notification only when it needs a look. Email
+  is opt-in: `"MonthlyCheckup": true` in mail.json (setup asks when you set up email).
+- **Graphics card in the tray (view only).** A one-line GPU row under the CPU: temperature, hot spot and fan,
+  with a small graph. Read only while the panel is open, every 2 s, by the tray (never the protection
+  service). It never trips, warns or changes anything. Tray > **Show graphics card** turns it off; it's off by
+  default on laptops.
+  Reads the kernel's sensor files (AMD, Intel, nouveau) or NVIDIA's own library when that driver is used;
+  a graphics card that's asleep is never woken up.
+- **Uninstall** no longer prints a harmless "Failed to enqueue jobs" / "not loaded" message when no power-off
+  was pending.
+- Fixed a rare start-up error when /proc/stat had an unexpected format.
+- **"NOT PROTECTING" email.** If LoopMedic can't protect the PC at all (no sensors, a broken config.json),
+  it now emails you once per boot (it used to show only in the tray), and "Protecting again" once it's fixed.
+- **Timing settings are range-checked by the service too.** A hand-edited config.json can no longer switch a
+  trip off by making it wait for hours (e.g. `"CpuHotSeconds": 999999`). The slow end is capped at the same
+  ranges setup accepts; a quicker trip is never changed. Anything outside is logged.
+- **Pause is capped at 30 minutes**, as the tray and the docs say (the service used to accept up to 2 hours).
+- **A damaged record file can't stop protection.** A damaged power-off log or checkup file is kept as `.bad`
+  and started fresh; damaged early-warning records are skipped.
+- Fixed: with the early warning on, a damaged `health.json` could stop the service from starting.
+
 ## 2.3.2 — 2026-11-28
 
 Fixes from an independent review.

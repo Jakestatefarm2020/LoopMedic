@@ -44,6 +44,9 @@ this repo. The Linux tray does the same with `LoopMedic-Linux.tar.gz(.sig)` and 
 | `selftest.json` | worker | last monthly self-test |
 | `last-poweroff.json` | helper (write-through, before power-off) | "why did my PC turn off" |
 | `health-samples.jsonl`, `health.json` | worker | early-warning samples (60 days) and the learned normal |
+| `flight.json`, `flight-previous.json` | worker (recorder thread, write-through) | power-off log: the last ~5 min of pump / CPU / load, and the previous boot's copy |
+| `checkup-period.json`, `checkups.json` | worker | monthly checkup: running totals for this period, and the saved reports |
+| `not-protecting-mail.json`, `last-error.json` | worker | "NOT PROTECTING" email sent this boot; the last start-up error (logged once an hour) |
 | `mail.json` | installer (template), you, worker (encrypts the password) | email alert settings; SYSTEM + Administrators only |
 | `control\` (Users: Modify) | tray | `pause.json` (until), `test.json` (requested), `cancel.json` (at), `poweroff.json` (at), `tray.json` (at), `health-reset.json` (at), `mail-test.json` (at) |
 
@@ -73,9 +76,14 @@ The worker reads only **dates** from `control\` files and ignores everything els
    it only warns (tray + log, no email) until the pump reads OK once, which writes `cleared: true`.
 8. **Air cooler mode** (`CoolerType` = `air`): the CPU fan is watched with exactly the same rules; only the
    wording changes.
+9. **Timing limits:** the service enforces the same ranges setup accepts, so a hand-edited `config.json`
+   can't switch a trip off by making it wait forever. Only the slow end is limited: `PumpFailSeconds` ≤ 120,
+   `PumpFailSecondsCool` ≤ 600, `CpuHotSeconds` ≤ 300, `CoolCpuTempC` ≤ 90 (and 5 °C under the CPU limit),
+   `PumpStoppedRpm` 0–1000, `PollSeconds` ≤ 10, `StartupGraceSeconds` ≤ 120, `ShutdownDelaySeconds` ≤ 120,
+   `HotShutdownDelaySeconds` ≤ 60, `RearmSeconds` ≤ 3600. A value outside is logged and replaced.
 
 All durations use a monotonic clock (Stopwatch), so a clock change can't delay a trip. A pause request is
-turned into a monotonic deadline when the file is first seen. The deadline is capped at 2 h from the file's
+turned into a monotonic deadline when the file is first seen. The deadline is capped at 30 min from the file's
 write time, and files dated more than 5 min in the future are ignored.
 
 ## Early warning (a pump slowing down) - experimental
@@ -111,6 +119,27 @@ entropy, so only this PC can decrypt it), and the file's ACL is reset to SYSTEM 
 Messages go into a queue served by a background thread (`SmtpClient`, 20 s timeout, STARTTLS or none;
 important ones retry for ~15 min, others are capped at 6 an hour). A trip never waits on mail.
 
+**NOT PROTECTING:** if the worker can't protect at all (no sensor library, sensors can't be opened, broken
+`config.json`, nothing to watch) it sends one email per boot straight away, before it exits for the
+supervisor to retry (up to 5 tries per boot, recorded in `not-protecting-mail.json`). The next normal start
+sends "Protecting again" and removes the file. The log line and Event Viewer error for the same problem are
+written once an hour, not on every 30 s retry.
+
+## Power-off log and monthly checkup (2.4)
+
+Both only record; they never change the protection, and a damaged file is kept as `<name>.bad` and started
+fresh, so it can never stop the watchdog.
+
+- **Power-off log:** a recorder thread keeps the last ~5 min of `[time, pump rpm, CPU °C, CPU load]` and
+  saves `flight.json` (temp file, flush, replace) every 60 s, every 10 s while something is wrong, and at once
+  on a trip. A normal stop marks it `cleanStop`. On a new boot the old file becomes `flight-previous.json`,
+  and the shutdown is judged: clean, LoopMedic's own power-off, or unexpected. For an unexpected one the
+  event log (41 / 6008 / 1001) and the last readings decide whether heat was likely. The tray shows it.
+- **Monthly checkup:** running totals in `checkup-period.json` (time protected, paused, not watching, not
+  running, warnings, hottest CPU, power-offs). About once a month, right after the self-test, they become a
+  report in `checkups.json`, titled by the month it covers, shown in the tray and, if `MonthlyCheckup` is on
+  in `mail.json`, emailed.
+
 ## Self-checks
 
 - **Start-up:** CPU temperature in 10–100 °C, and `RtlAdjustPrivilege(SeShutdownPrivilege)` succeeds
@@ -125,7 +154,7 @@ important ones retry for ~15 min, others are capped at 6 an hour). A trip never 
 | Worker crash or hang | supervisor (seconds), then the task (1 min / 5 min) |
 | Tray closed or crashed | protection unaffected; the helper uses msg.exe if the tray isn't alive |
 | Clock changes (DST, NTP, user) | monotonic durations |
-| A non-admin user stopping protection | can only write to `control\`. **Pause is the known lever:** any local user can pause for up to 2 h at a time and re-write it. Accepted: the tool assumes the users of the PC aren't hostile to it. It is a safety tool, not a security boundary. |
+| A non-admin user stopping protection | can only write to `control\`. **Pause is the known lever:** any local user can pause for up to 30 min at a time and re-write it. Accepted: the tool assumes the users of the PC aren't hostile to it. It is a safety tool, not a security boundary. |
 | A malicious `control\` file | only a date is parsed. Size and type limits apply, and symlinks are refused on Linux. |
 | Tampering with the program files | admin-only ACL. The SYSTEM task never runs anything a normal user can edit. |
 | A fake or altered update (hijacked account, swapped download) | refused unless signed with the release key, which never leaves the author's PC. The first download from the Releases page is trusted as-is (HTTPS from GitHub). |

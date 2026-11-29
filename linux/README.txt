@@ -1,4 +1,4 @@
-LoopMedic 2.3 for Linux                               by Jacob Stiltner
+LoopMedic 2.4 for Linux                                            by Jake
 ==========================================================================
 
   Powers your PC off if your CPU cooler (AIO pump or air cooler fan)
@@ -49,21 +49,27 @@ INSTALL (about 3 minutes)
                              use this Nuvoton chip; it is only READ, no fan
                              speed is ever changed), and keeps that setting
      3/6 Your CPU cooler     AIO / water loop or air cooler, then a
-                             numbered fan list (the likely pump is marked),
-                             then: try the EXPERIMENTAL early warning? y/n
-                             and Enter picks it; press w to watch them live
-                             for 20 s while you change the pump speed.
+                             numbered fan list, fastest on top, with live
+                             speeds: change the pump speed in your cooler
+                             app and watch which number moves. The likely
+                             pump is marked and Enter picks it.
                              No header at pump speed? Your AIO may report
                              over USB only - pick 0 (temperature only).
      4/6 CPU limit           suggested for YOUR chip from a table of
                              common AMD/Intel CPUs (9800X3D: 90 C).
-                             Enter takes it, l picks a family from a list.
-                             It can't be turned off.
+                             Enter takes it, or type your own (80 or 80c),
+                             or l picks a family from a list.
+                             It can't be turned off. Then: try the
+                             EXPERIMENTAL early warning? y/n
      5/6 Email alerts        optional; n skips (set up later in
                              /etc/loopmedic/mail.json). y asks for your
                              mail server and sends a test email
      6/6 Safe test           pretends the pump dies, checks LoopMedic
                              reacts - nothing powers off - then installs
+
+  All the questions come first. The last one is "Run the safe test and
+  install?" - after that it asks for your sudo password once and then
+  runs to the end on its own (about 2 minutes).
 
   Nothing else to download: Linux reads the sensors itself (the Windows
   version's PawnIO driver isn't needed here).
@@ -89,11 +95,16 @@ THE TRAY ICON
   Left-click   panel: pump + CPU with 10-minute graphs, what trips and
                what only warns, CPU headroom, today's CPU peak / lowest
                pump speed, the last self-test, every fan with a speed bar,
-               Pause 30 min / Run test / Open log, and a Live indicator
+               Pause 30 min / Run test / Open log, and a Live indicator.
+               A GPU row (temperature, hot spot, fan; view only) sits under
+               the CPU - right-click > Show graphics card turns it off (off
+               by default on laptops). After a power-off: a note with
+               "View log"; after a monthly checkup: a line with "View".
   Right-click  same actions, plus Themes (Stealth - the default -,
                Atomic, Dark Side, Neon Dark, Neon Light, Ice; status
                colours never change:
                green ARMED / Live, orange warnings, red alarms),
+               Last power-off log, Last checkup, Show graphics card,
                Relearn normal pump speed, Send a test email (once email
                alerts are on) and Exit tray icon (protection keeps running)
 
@@ -148,7 +159,10 @@ FROM THE TERMINAL
           /etc/loopmedic/config.json settings
           /etc/loopmedic/mail.json   email alerts (root-only, optional)
           /etc/systemd/system/loopmedic.service
-          /var/lib/loopmedic/        self-test + last power-off records
+          /var/lib/loopmedic/        self-test + last power-off records,
+                                     flight.json (the last ~5 min of
+                                     readings), flight-previous.json (the
+                                     power-off log), checkups.json
           /var/lib/loopmedic/control the only folder your user can write
                                      (the tray's pause/test/cancel
                                      requests; the root service only ever
@@ -218,6 +232,24 @@ IF IT EVER FIRES
   ("LoopMedic powered off this PC", with the time and reason), the panel
   shows it for 24 hours, and journalctl -t loopmedic -p warning -b -1 shows
   the trip from the previous boot. No notification = it wasn't LoopMedic.
+
+  POWER-OFF LOG. LoopMedic keeps the last ~5 minutes of pump speed, CPU
+  temperature and CPU load and saves them every 60 s (every 10 s while
+  something is wrong, and at once when it starts a power-off). After the
+  PC comes back: tray > Last power-off log, or "View log" in the panel -
+  both graphs, where it went wrong and the last log lines. The power-off
+  email includes the last minute of readings too.
+
+  If the PC went off WITHOUT a normal shutdown (a crash, a power cut, a
+  reset, the power button), the next start says so once - "This PC
+  powered off unexpectedly" - with a verdict from those readings: heat or
+  the cooler likely, probably not heat, not clear, or not enough data.
+  A normal shutdown, restart or 'systemctl stop' never shows this.
+
+  MONTHLY CHECKUP. Right after the monthly self-test: six lines on the
+  last month (protected the whole time?, power-offs, warnings, self-test,
+  hottest CPU, slowest pump). Tray > Last checkup; a notification only
+  if it needs a look.
 
 
 --------------------------------------------------------------------------
@@ -305,6 +337,8 @@ EMAIL ALERTS (optional)
   main one. A mistake in the file is logged and the previous settings
   keep working.
   Then tray menu > Send a test email.
+  "MonthlyCheckup": true also emails the monthly checkup (subject "all
+  good" or "needs a look") - proof LoopMedic is running and email works.
 
 
 --------------------------------------------------------------------------

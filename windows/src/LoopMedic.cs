@@ -1,5 +1,5 @@
 // LoopMedic - powers the PC off if the AIO pump stops or the CPU overheats.
-// by Jacob Stiltner, (c) 2026. See LICENSE.
+// by Jake, (c) 2026. See LICENSE.
 //
 // One program, three jobs (all run as SYSTEM from the "LoopMedic" scheduled task):
 //   LoopMedic.exe                 supervisor: runs the watchdog and restarts it within seconds if it
@@ -33,9 +33,9 @@ using System.Web.Script.Serialization;
 
 [assembly: AssemblyTitle("LoopMedic")]
 [assembly: AssemblyDescription("LoopMedic watchdog - powers the PC off if the AIO pump stops or the CPU overheats")]
-[assembly: AssemblyCompany("Jacob Stiltner")]
-[assembly: AssemblyCopyright("(c) 2026 Jacob Stiltner")]
-[assembly: AssemblyVersion("2.3.2.0")]
+[assembly: AssemblyCompany("Jake")]
+[assembly: AssemblyCopyright("(c) 2026 Jake")]
+[assembly: AssemblyVersion("2.4.0.0")]
 
 namespace LoopMedic
 {
@@ -47,7 +47,7 @@ namespace LoopMedic
         public bool DryRun, Once, NoEventLog, SelfTestRun, RootGiven, AllowDowngrade, ApplyDryRun;
         public string Package, Signature, TestKey;   // --apply-update
         public int Duration, SimulateStall, SimulateHealthy, Delay = 30, CrashAfter, HangAfter, Parent;
-        public double SimulatePump = -1, SelfTestIntervalHours = 24 * 30, SelfTestMinUptime = 600;
+        public double SimulatePump = -1, SelfTestIntervalHours = 24 * 30, SelfTestMinUptime = 600, CheckupMinDays = Checkup.MinDays;
         public string FakeSensors, TripStarted, Reason = "", Kind = "pump";
         public List<string> PassThrough = new List<string>();   // what the supervisor hands to the worker
 
@@ -87,6 +87,7 @@ namespace LoopMedic
                     case "--fake-sensors": o.FakeSensors = next(); o.PassThrough.Add(k); o.PassThrough.Add(o.FakeSensors); pass = false; break;
                     case "--selftest-interval-hours": o.SelfTestIntervalHours = ParseDouble(next(), o.SelfTestIntervalHours); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--selftest-min-uptime": o.SelfTestMinUptime = ParseDouble(next(), o.SelfTestMinUptime); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
+                    case "--checkup-min-days": o.CheckupMinDays = ParseDouble(next(), o.CheckupMinDays); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--delay": o.Delay = ParseInt(next()); pass = false; break;
                     case "--trip-started": o.TripStarted = next(); pass = false; break;
                     case "--reason": o.Reason = next(); pass = false; break;
@@ -104,7 +105,7 @@ namespace LoopMedic
 
     static class Program
     {
-        public const string Version = "2.3.2";
+        public const string Version = "2.4.0";
         public static Options Opt;
 
         static int Main(string[] args)
@@ -257,6 +258,23 @@ namespace LoopMedic
             if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
         }
         public static string Iso(DateTime t) { return t.ToString("o", CultureInfo.InvariantCulture); }
+        // temp file written straight through to the disk -> swapped in: after a power cut it's the old file or the new one
+        public static void WriteDurable(string path, string text)
+        {
+            string tmp = path + ".tmp";
+            try
+            {
+                byte[] b = new UTF8Encoding(false).GetBytes(text);
+                using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+                { fs.Write(b, 0, b.Length); fs.Flush(true); }
+                if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                throw;
+            }
+        }
     }
 
     // Reads a date out of a small request file in control\. Anything odd -> null. Also returns the file's
@@ -503,7 +521,7 @@ namespace LoopMedic
     // a slow or dead mail server can never delay a trip or a power-off.
     static class Mail
     {
-        class Settings { public string Server, Security, User, Password, From, To; public int Port; }
+        class Settings { public string Server, Security, User, Password, From, To; public int Port; public bool Monthly; }
         class Msg { public string Subject, Body; public bool Important; public int Attempt; public double NotBefore; }
 
         static readonly byte[] Entropy = Encoding.UTF8.GetBytes("LoopMedic mail v1");
@@ -549,6 +567,7 @@ namespace LoopMedic
         }
 
         public static bool On { get { return cur != null; } }
+        public static bool MonthlyOn { get { var c = cur; return c != null && c.Monthly; } }
 
         public static void Send(string subject, string body, bool important)
         {
@@ -599,7 +618,8 @@ namespace LoopMedic
             {
                 Server = (Json.Str(d, "Server") ?? "").Trim(), Port = (int)(Json.Num(d, "Port") ?? 587),
                 Security = (Json.Str(d, "Security") ?? "starttls").Trim().ToLowerInvariant(),
-                User = (Json.Str(d, "Username") ?? "").Trim(), From = (Json.Str(d, "From") ?? "").Trim(), To = (Json.Str(d, "To") ?? "").Trim()
+                User = (Json.Str(d, "Username") ?? "").Trim(), From = (Json.Str(d, "From") ?? "").Trim(), To = (Json.Str(d, "To") ?? "").Trim(),
+                Monthly = Json.Bool(d, "MonthlyCheckup")
             };
             if (s.From.Length == 0) s.From = s.User;
             string prot = Json.Str(d, "PasswordProtected") ?? "";
@@ -668,7 +688,7 @@ namespace LoopMedic
         static string TestBody()
         {
             return "This is a test email from LoopMedic on " + Environment.MachineName + ".\r\n\r\nEmail alerts work. You'll get an email when LoopMedic " +
-                   "is about to power this PC off, when it's back on after that, when a warning starts or clears, and if the monthly self-test fails.";
+                   "is about to power this PC off, when it's back on after that, when a warning starts or clears, if the monthly self-test fails, and if it can't protect this PC at all.";
         }
 
         // LoopMedic.exe --test-mail [--root <folder>]: send one test email now, using <folder>\mail.json. Exit 0 = sent.
@@ -690,6 +710,54 @@ namespace LoopMedic
                 return 1;
             }
         }
+
+        // LoopMedic can't protect this PC (no sensors, broken settings): one email per boot, sent right away - the
+        // watchdog exits after this (the supervisor retries), so the background sender would never get to it.
+        // Up to 5 tries per boot (one per retry). Never throws.
+        public static void SendNotProtecting(string root, string bootId, string text)
+        {
+            try
+            {
+                string mark = Path.Combine(root, NotProtectingMark);
+                var d = Json.ReadFile(mark, 16 * 1024);
+                int tries = 0;
+                if (d != null && Json.Str(d, "boot") == bootId)
+                {
+                    if (Json.Bool(d, "sent")) return;
+                    tries = (int)(Json.Num(d, "tries") ?? 0);
+                    if (tries >= 5) return;
+                }
+                if (path == null) path = Path.Combine(root, "mail.json");
+                Load();
+                if (cur == null) return;
+                ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;   // TLS 1.2
+                bool sent = false;
+                try
+                {
+                    SendNow(cur, new Msg { Subject = "LoopMedic (" + Environment.MachineName + "): NOT PROTECTING",
+                        Body = "LoopMedic is running on this PC but can NOT protect it right now:\r\n\r\n" + text +
+                               "\r\n\r\nUntil this is fixed, the PC will NOT be powered off if the cooler stops or the CPU overheats. " +
+                               "You'll get another email when protection is back." });
+                    sent = true;
+                    Log.Write("Mail: sent \"NOT PROTECTING\".");
+                }
+                catch (Exception e) { tries++; Log.Write("Mail: \"NOT PROTECTING\" not sent (" + e.Message + ")."); }
+                Json.WriteAtomic(mark, new Dictionary<string, object> { { "boot", bootId }, { "tries", tries }, { "sent", sent }, { "at", Json.Iso(Clock.Now) } });
+            }
+            catch (Exception e) { Log.Write("Mail: NOT PROTECTING email error (" + e.Message + ")."); }
+        }
+
+        // Protection is running normally: if a NOT PROTECTING email went out, say it's back (once).
+        public static void ProtectingAgain(string root)
+        {
+            string mark = Path.Combine(root, NotProtectingMark);
+            var d = Json.ReadFile(mark, 16 * 1024);
+            if (d != null && Json.Bool(d, "sent"))
+                Send("Protecting again", "LoopMedic is protecting this PC again. The problem from the earlier \"NOT PROTECTING\" email has cleared.", true);
+            try { File.Delete(mark); } catch { }
+        }
+
+        const string NotProtectingMark = "not-protecting-mail.json";
 
         // The tray's "Send a test email" (control\mail-test.json).
         public static void SendTest() { Send("test email", TestBody(), true); }
@@ -958,6 +1026,571 @@ namespace LoopMedic
         static string Cap(string s) { return s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s.Substring(1); }
     }
 
+    // ------------------------------------------------------------------ power-off log ("flight recorder")
+    // The last ~5 minutes of readings (pump, CPU temperature, CPU load) stay in memory and are saved to flight.json
+    // every 60 s - every 10 s while something looks wrong, and at once on a trip - so that after a power-off,
+    // LoopMedic's own or an unexpected one, the tray can show what happened just before ("View log").
+    // Saving runs on its own thread: a slow or full disk can never delay a check or a trip. Each save is a temp file
+    // written straight through to the disk, then swapped in, so a power cut leaves the old file or the new one.
+    // At start-up a recording from an earlier boot is moved to flight-previous.json BEFORE anything is saved.
+    // Was the end of that boot unexpected? Windows itself says so: it logs event 41 (Kernel-Power) and/or 6008 at
+    // the next start after a crash, a power cut, a reset or a held power button - and neither after a normal shutdown.
+    class Recorder
+    {
+        public const int FormatVersion = 1;
+        [DllImport("kernel32.dll")] static extern ulong GetTickCount64();
+        // seconds since boot, counting time asleep, so a sleep shows up as a gap in the graphs
+        public static double BootClock() { try { return GetTickCount64() / 1000.0; } catch { return Clock.Mono; } }
+
+        public readonly string PathNow, PathPrev;
+        readonly string bootId;
+        readonly Dictionary<string, object> info;
+        readonly List<double?[]> samples = new List<double?[]>();
+        readonly int keep;
+        Dictionary<string, object> trip;
+        readonly object gate = new object(), io = new object();
+        readonly AutoResetEvent wake = new AutoResetEvent(false);
+        Dictionary<string, object> pending;
+        public DateTime? ResumedAt;    // same boot, watchdog restarted: when the recording was last saved
+        double lastSave = double.NaN;
+        string failHour;
+        volatile bool stopped;
+
+        public Recorder(string root, double pollS, string bootId, Dictionary<string, object> info)
+        {
+            PathNow = Path.Combine(root, "flight.json");
+            PathPrev = Path.Combine(root, "flight-previous.json");
+            this.bootId = bootId ?? ""; this.info = info;
+            keep = Math.Max(30, (int)(300 / Math.Max(1.0, pollS)) + 1);
+        }
+
+        public static string ReadBootId()
+        {
+            try
+            {
+                using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters"))
+                {
+                    object v = k != null ? k.GetValue("BootId") : null;
+                    return v != null ? Convert.ToString(v, CultureInfo.InvariantCulture) : "";
+                }
+            }
+            catch { return ""; }
+        }
+
+        // Once, before the first save. Returns the recording from an EARLIER boot (now flight-previous.json), or null.
+        // A recording from this same boot (the watchdog was restarted) is simply continued.
+        // fresh: ignore the files (after a damaged one was set aside) - reads nothing, so it can't fail on content
+        public Dictionary<string, object> Start(bool fresh = false)
+        {
+            var old = fresh ? null : Json.ReadFile(PathNow, 256 * 1024);
+            if (old != null && Json.Num(old, "v") == FormatVersion && bootId.Length > 0 && Json.Str(old, "bootId") == bootId)
+            {
+                object arr;
+                if (old.TryGetValue("samples", out arr) && arr is object[])
+                    foreach (object s in (object[])arr)
+                    {
+                        var row = Row(s);           // a damaged row is skipped, never trusted
+                        if (row != null) samples.Add(row);
+                    }
+                if (samples.Count > keep) samples.RemoveRange(0, samples.Count - keep);
+                ResumedAt = Json.Date(old, "savedAt");
+                old = null;
+            }
+            else if (!fresh && File.Exists(PathNow))
+            {
+                try { if (File.Exists(PathPrev)) File.Replace(PathNow, PathPrev, null); else File.Move(PathNow, PathPrev); }
+                catch { old = null; }
+            }
+            if (old != null && Json.Num(old, "v") != FormatVersion) old = null;
+            new Thread(Writer) { IsBackground = true, Name = "flight-recorder" }.Start();
+            return old;
+        }
+
+        static double? R(double? v, int n) { return v.HasValue ? Math.Round(v.Value, n) : (double?)null; }
+
+        public void Add(double? rpm, double? temp, double? load)
+        {
+            samples.Add(new double?[] { Math.Round(BootClock(), 1), R(rpm, 1), R(temp, 1), R(load, 0) });
+            if (samples.Count > keep) samples.RemoveAt(0);
+        }
+
+        Dictionary<string, object> Doc(bool clean)
+        {
+            var d = new Dictionary<string, object>(info);
+            d["v"] = FormatVersion; d["version"] = Program.Version; d["bootId"] = bootId; d["savedAt"] = Json.Iso(Clock.Now);
+            d["savedT"] = Math.Round(BootClock(), 1); d["trip"] = trip; d["cleanStop"] = clean; d["samples"] = samples.ToArray();
+            return d;
+        }
+
+        // every check: save when due (60 s, or 10 s while something looks wrong)
+        public void Tick(bool trouble)
+        {
+            double t = BootClock();
+            if (double.IsNaN(lastSave) || t - lastSave >= (trouble ? 10 : 60)) Save();
+        }
+
+        public void Save()
+        {
+            lastSave = BootClock();
+            lock (gate) pending = Doc(false);
+            wake.Set();
+        }
+
+        // called right AFTER the power-off is armed; the save itself happens on the writer thread
+        public void MarkTrip(string kind, string reason)
+        {
+            trip = new Dictionary<string, object> { { "at", Json.Iso(Clock.Now) }, { "t", Math.Round(BootClock(), 1) }, { "kind", kind }, { "reason", reason } };
+            Save();
+        }
+
+        // normal stop (test end): one last save, on this thread, marked clean
+        public void StopClean()
+        {
+            if (stopped) return;
+            stopped = true;
+            Write(Doc(true));
+        }
+
+        // how far the CPU temperature rose over the last minute
+        public double Climb60()
+        {
+            if (samples.Count == 0 || !samples[samples.Count - 1][2].HasValue) return 0;
+            double end = samples[samples.Count - 1][0].Value, cur = samples[samples.Count - 1][2].Value, min = cur;
+            foreach (var s in samples) if (end - s[0].Value <= 60 && s[2].HasValue && s[2].Value < min) min = s[2].Value;
+            return cur - min;
+        }
+
+        // the readings of the last minute, about every 10 s, for the power-off email
+        public string Last60sText(string what)
+        {
+            if (samples.Count == 0) return "";
+            double end = samples[samples.Count - 1][0].Value;
+            double? lastT = null;
+            var sb = new StringBuilder();
+            foreach (var s in samples)
+            {
+                double t = s[0].Value;
+                if (end - t > 62 || (lastT.HasValue && t - lastT.Value < 9.5 && t != end)) continue;
+                lastT = t;
+                sb.Append("  " + (t - end).ToString("+0;-0;+0", CultureInfo.InvariantCulture).PadLeft(5) + " s   " + what + " " +
+                          (s[1].HasValue ? s[1].Value.ToString("#,0", CultureInfo.InvariantCulture) + " rpm" : "-").PadLeft(10) + "   CPU " +
+                          (s[2].HasValue ? s[2].Value.ToString("0.0", CultureInfo.InvariantCulture) + " C" : "-").PadLeft(7) + "   load " +
+                          (s[3].HasValue ? s[3].Value.ToString("0", CultureInfo.InvariantCulture) + "%" : "-") + "\r\n");
+            }
+            return sb.Length > 0 ? "Readings from the last minute:\r\n" + sb.ToString().TrimEnd() : "";
+        }
+
+        void Writer()
+        {
+            while (true)
+            {
+                wake.WaitOne();
+                Dictionary<string, object> d;
+                lock (gate) { d = pending; pending = null; }
+                if (d != null && !stopped) Write(d);
+            }
+        }
+
+        void Write(Dictionary<string, object> d)
+        {
+            lock (io)
+            {
+                if (stopped && !Json.Bool(d, "cleanStop")) return;   // the normal-stop save already happened (or is next): never overwrite it
+                try
+                {
+                    Json.WriteDurable(PathNow, Json.Ser.Serialize(d));
+                    if (failHour != null) { failHour = null; Log.Write("Power-off log: saving works again."); }
+                }
+                catch (Exception e)
+                {
+                    string h = DateTime.Now.ToString("yyyyMMddHH", CultureInfo.InvariantCulture);
+                    if (failHour != h) { failHour = h; Log.Write("Power-off log: couldn't save (" + e.Message + ") - protection is not affected."); }
+                }
+            }
+        }
+
+        // ---- after the restart: how did the previous boot end?
+        static double?[] Row(object s)
+        {
+            var a = s as object[];
+            if (a == null || a.Length != 4 || a[0] == null) return null;
+            var row = new double?[4];
+            try { for (int i = 0; i < 4; i++) row[i] = a[i] == null ? (double?)null : Convert.ToDouble(a[i], CultureInfo.InvariantCulture); }
+            catch { return null; }
+            return row;
+        }
+
+        static string N0(double v) { return v.ToString("#,0", CultureInfo.InvariantCulture); }
+        static string C0(double v) { return v.ToString("0", CultureInfo.InvariantCulture); }
+
+        // How the readings looked just before an unexpected shutdown: code + text. Honest: "likely", never "caused".
+        public static string[] Verdict(Dictionary<string, object> doc)
+        {
+            var samples = new List<double?[]>();
+            object arr;
+            if (doc.TryGetValue("samples", out arr) && arr is object[]) foreach (object s in (object[])arr) { var r = Row(s); if (r != null) samples.Add(r); }
+            string what = Json.Str(doc, "pumpLabel") ?? "pump";
+            if (samples.Count == 0) return new[] { "nodata", "LoopMedic has no readings from just before the shutdown, so it can't tell whether heat was involved." };
+            var last = samples[samples.Count - 1];
+            double end = last[0].Value; double? rpm = last[1], temp = last[2];
+            if (!temp.HasValue) return new[] { "nodata", "The CPU temperature wasn't readable just before the shutdown, so LoopMedic can't tell whether heat was involved." };
+            double cpuMax = Json.Num(doc, "cpuMax") ?? 0; if (cpuMax <= 0) cpuMax = 95;
+            bool watched = Json.Bool(doc, "pumpWatched");
+            double pmin = Json.Num(doc, "pumpMin") ?? 0, pstop = Json.Num(doc, "pumpStopped") ?? 0;
+            double min = temp.Value;
+            foreach (var s in samples) if (end - s[0].Value <= 60 && s[2].HasValue && s[2].Value < min) min = s[2].Value;
+            double climb = temp.Value - min;
+            var why = new List<string>();
+            if (temp.Value >= cpuMax - 5) why.Add("the CPU was at " + C0(temp.Value) + " °C (limit " + C0(cpuMax) + " °C)");
+            if (watched && rpm.HasValue && rpm.Value <= pstop) why.Add("the " + what + " had stopped (" + N0(rpm.Value) + " rpm)");
+            else if (watched && rpm.HasValue && rpm.Value < pmin) why.Add("the " + what + " was slow (" + N0(rpm.Value) + " rpm, warning line " + N0(pmin) + ")");
+            if (climb >= 10) why.Add("the CPU climbed " + C0(climb) + " °C in the last minute");
+            if (why.Count > 0) return new[] { "heat", "Heat or the cooler was the likely cause: in the last readings " + string.Join(", and ", why) + "." };
+            bool pumpOk = !watched || (rpm.HasValue && rpm.Value >= pmin);
+            string pTxt = watched && rpm.HasValue ? ", " + what + " " + N0(rpm.Value) + " rpm" : "";
+            if (pumpOk && temp.Value <= cpuMax - 15)
+                return new[] { "normal", "Cooling looked normal right up to the last reading (CPU " + C0(temp.Value) + " °C" + pTxt + "), so the cause was probably something else." };
+            return new[] { "high", "Temperatures were high but under the limit (CPU " + C0(temp.Value) + " °C, limit " + C0(cpuMax) + " °C" + pTxt + ") - heat is possible but not certain." };
+        }
+
+        // Windows' own record of an unexpected end, logged during THIS boot: null = nothing (a normal shutdown).
+        // Each event: id, and for 41 its BugcheckCode / PowerButtonTimestamp / SleepInProgress fields.
+        public static List<Dictionary<string, object>> ReadShutdownEvents(double uptimeS)
+        {
+            var list = new List<Dictionary<string, object>>();
+            long ms = (long)((uptimeS + 300) * 1000);
+            string q = "*[System[(EventID=41 or EventID=6008 or EventID=1001) and TimeCreated[timediff(@SystemTime) <= " + ms.ToString(CultureInfo.InvariantCulture) + "]]]";
+            using (var reader = new System.Diagnostics.Eventing.Reader.EventLogReader(
+                       new System.Diagnostics.Eventing.Reader.EventLogQuery("System", System.Diagnostics.Eventing.Reader.PathType.LogName, q)))
+            {
+                for (int n = 0; n < 20; n++)
+                {
+                    var e = reader.ReadEvent();
+                    if (e == null) break;
+                    using (e)
+                    {
+                        string prov = e.ProviderName ?? "";
+                        if (e.Id == 1001 && prov.IndexOf("WER-SystemErrorReporting", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        if (e.Id == 41 && prov.IndexOf("Kernel-Power", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        var d = new Dictionary<string, object> { { "id", e.Id } };
+                        if (e.Id == 6008)
+                        {
+                            // the last time Windows was known to be alive: the 2nd SYSTEMTIME in the event's binary data (UTC;
+                            // the text fields are in the PC's own date format, so they're not used)
+                            var m = Regex.Match(e.ToXml(), "<Binary>([0-9A-Fa-f]+)</Binary>");
+                            if (m.Success && m.Groups[1].Value.Length >= 64)
+                            {
+                                string hx = m.Groups[1].Value;
+                                Func<int, int> u16 = delegate (int i) { return Convert.ToInt32(hx.Substring(i * 4 + 2, 2) + hx.Substring(i * 4, 2), 16); };
+                                try
+                                {
+                                    var utc = new DateTime(u16(8), u16(9), u16(11), u16(12), u16(13), u16(14), DateTimeKind.Utc);
+                                    if (utc.Year >= 2000 && utc.Year < 2200) d["lastAlive"] = Json.Iso(utc.ToLocalTime());
+                                }
+                                catch { }
+                            }
+                        }
+                        if (e.Id == 41)
+                        {
+                            string xml = e.ToXml();
+                            foreach (string f in new[] { "BugcheckCode", "PowerButtonTimestamp", "SleepInProgress" })
+                            {
+                                var m = Regex.Match(xml, "<Data Name=['\"]" + f + "['\"]>(\\d+)</Data>");
+                                if (m.Success) d[f] = double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+                            }
+                        }
+                        list.Add(d);
+                    }
+                }
+            }
+            return list;
+        }
+
+        // the "what kind" line, from Windows' events (null = Windows logged nothing unexpected)
+        public static string KindLine(List<Dictionary<string, object>> evs)
+        {
+            if (evs == null || evs.Count == 0) return null;
+            var k41 = evs.FirstOrDefault(e => Json.Num(e, "id") == 41);
+            bool crash = evs.Any(e => Json.Num(e, "id") == 1001);
+            if (k41 != null)
+            {
+                double bug = Json.Num(k41, "BugcheckCode") ?? 0;
+                if (bug != 0) return "Windows crashed (a blue screen, stop code 0x" + ((long)bug).ToString("X8", CultureInfo.InvariantCulture) + ").";
+                if (crash) return "Windows crashed (a blue screen).";
+                if ((Json.Num(k41, "PowerButtonTimestamp") ?? 0) != 0) return "The power button was held down to force it off.";
+                if ((Json.Num(k41, "SleepInProgress") ?? 0) != 0) return "It stopped while going to sleep or waking up.";
+                return "The power was cut or the PC reset suddenly (Windows recorded no crash).";
+            }
+            if (crash) return "Windows crashed (a blue screen).";
+            return "Windows recorded that it didn't shut down properly.";
+        }
+
+        // What the previous boot's recording says about how it ended. null = nothing to show.
+        public static Dictionary<string, object> Judge(Dictionary<string, object> prev, Dictionary<string, object> lmOff, List<Dictionary<string, object>> evs)
+        {
+            if (prev == null || Json.Bool(prev, "cleanStop")) return null;
+            if (lmOff != null)
+                return new Dictionary<string, object> { { "kind", "loopmedic" }, { "at", Json.Str(lmOff, "at") }, { "reason", Json.Str(lmOff, "reason") },
+                                                        { "headline", "LoopMedic powered this PC off: " + Json.Str(lmOff, "reason") } };
+            string kindLine = KindLine(evs);
+            if (kindLine == null) return null;   // Windows shut down normally
+            string[] v = Verdict(prev);
+            // readings that don't reach the end can't say what happened at the end
+            var k41 = evs.FirstOrDefault(e => Json.Num(e, "id") == 41);
+            var e6008 = evs.FirstOrDefault(e => Json.Num(e, "id") == 6008);
+            DateTime? alive = Json.Date(e6008, "lastAlive"), saved = Json.Date(prev, "savedAt");
+            if (k41 != null && (Json.Num(k41, "SleepInProgress") ?? 0) != 0)
+                v = new[] { "nodata", "The PC stopped while asleep, so LoopMedic's last readings are from before it went to sleep - it can't tell whether heat was involved." };
+            else if (alive.HasValue && saved.HasValue && (alive.Value - saved.Value).TotalSeconds > 180)
+                v = new[] { "nodata", "LoopMedic's last readings are from " + Math.Round((alive.Value - saved.Value).TotalMinutes) + " min before the PC stopped, so it can't tell whether heat was involved." };
+            return new Dictionary<string, object> { { "kind", "unexpected" }, { "at", Json.Str(prev, "savedAt") }, { "verdict", v[0] }, { "verdictText", v[1] },
+                                                    { "headline", "This PC powered off unexpectedly" }, { "kindLine", kindLine } };
+        }
+
+        // the last n lines of the log, read at start-up before this run writes anything: the end of the previous run
+        public static string[] LogTail(string path, int n)
+        {
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    long start = Math.Max(0, fs.Length - 16384);
+                    fs.Seek(start, SeekOrigin.Begin);
+                    var buf = new byte[fs.Length - start];
+                    int got = 0;
+                    while (got < buf.Length) { int r = fs.Read(buf, got, buf.Length - got); if (r <= 0) break; got += r; }
+                    var lines = Encoding.UTF8.GetString(buf, 0, got).Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+                    return lines.Skip(Math.Max(0, lines.Length - n)).Select(l => l.Length > 300 ? l.Substring(0, 300) : l).ToArray();
+                }
+            }
+            catch { return new string[0]; }
+        }
+
+        // The last n log lines written up to the recording's last save (+15 s). Drops lines from a start that came
+        // before this one but never got as far as the recorder, which happened after the power-off. Lines without a
+        // time stamp go with the line above them.
+        public static string[] TailUntil(string[] lines, DateTime? savedAt, int n)
+        {
+            if (savedAt == null) return lines.Skip(Math.Max(0, lines.Length - n)).ToArray();
+            DateTime end = savedAt.Value.AddSeconds(15);
+            var keep = new List<string>();
+            bool lastOk = true;
+            foreach (string ln in lines)
+            {
+                DateTime t;
+                if (ln.Length >= 19 && DateTime.TryParseExact(ln.Substring(0, 19), "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out t))
+                    lastOk = t <= end;
+                if (lastOk) keep.Add(ln);
+            }
+            return keep.Skip(Math.Max(0, keep.Count - n)).ToArray();
+        }
+    }
+
+    // ------------------------------------------------------------------ monthly checkup
+    // Running totals since the last report (checkup-period.json, saved hourly and on a trip) and, right after a monthly
+    // self-test, a six-line report (checkups.json keeps the last 12). Peaks come from the readings the watchdog
+    // believed (glitches already filtered out). Mostly proof of life: a report arriving says LoopMedic is running
+    // and email works. It never changes the protection.
+    class Checkup
+    {
+        public const double MinDays = 20;
+        readonly string path, reportsPath;
+        Dictionary<string, object> p;
+        double on, paused, notWatching, notRunning;
+        Dictionary<string, double> warnings = new Dictionary<string, double>();
+        List<object> powerOffs = new List<object>(), unexpected = new List<object>();
+        double? hottestC, pumpMinRpm; string hottestAt, pumpMinAt;
+        double lastSave;
+
+        double rawGap;    // time since LoopMedic last counted (same boot) or since boot (new boot / no file yet)
+
+        public Checkup(string root, string bootId, double uptimeS, DateTime? lastAlive, bool freshFiles = false, bool countGap = true)
+        {
+            path = Path.Combine(root, "checkup-period.json");
+            reportsPath = Path.Combine(root, "checkups.json");
+            p = freshFiles ? null : Json.ReadFile(path, 64 * 1024);
+            bool fresh = p == null;    // first run (e.g. right after the update to 2.4.0): nothing to compare with
+            DateTime now = Clock.Now;
+            if (p == null || !Json.Date(p, "start").HasValue) p = new Dictionary<string, object> { { "start", Json.Iso(now) } };
+            object o;
+            var sec = p.TryGetValue("seconds", out o) ? o as Dictionary<string, object> : null;
+            on = Json.Num(sec, "on") ?? 0; paused = Json.Num(sec, "paused") ?? 0; notWatching = Json.Num(sec, "notWatching") ?? 0; notRunning = Json.Num(sec, "notRunning") ?? 0;
+            var w = p.TryGetValue("warnings", out o) ? o as Dictionary<string, object> : null;
+            if (w != null) foreach (var kv in w) { double? v = Json.Num(w, kv.Key); if (v.HasValue) warnings[kv.Key] = v.Value; }
+            if (p.TryGetValue("powerOffs", out o) && o is object[]) powerOffs.AddRange(((object[])o).OfType<Dictionary<string, object>>().Where(x => Json.Str(x, "at") != null).Cast<object>());
+            if (p.TryGetValue("unexpected", out o) && o is object[]) unexpected.AddRange(((object[])o).OfType<Dictionary<string, object>>().Where(x => Json.Str(x, "at") != null).Cast<object>());
+            var h = p.TryGetValue("hottest", out o) ? o as Dictionary<string, object> : null;
+            if (h != null) { hottestC = Json.Num(h, "c"); hottestAt = Json.Str(h, "at"); }
+            var pm = p.TryGetValue("pumpMin", out o) ? o as Dictionary<string, object> : null;
+            if (pm != null) { pumpMinRpm = Json.Num(pm, "rpm"); pumpMinAt = Json.Str(pm, "at"); }
+            // time LoopMedic wasn't running while the PC was on: the same boot -> since we last saw ourselves (the
+            // power-off log's last save, every minute, or the hourly save here); a new boot -> from boot until now
+            // (seconds normally; minutes if the task failed to start)
+            DateTime? seen = Json.Date(p, "lastSeen");
+            if (lastAlive.HasValue && (!seen.HasValue || lastAlive.Value > seen.Value)) seen = lastAlive;
+            rawGap = !fresh && seen.HasValue && bootId.Length > 0 && Json.Str(p, "boot") == bootId ? (now - seen.Value).TotalSeconds : uptimeS;
+            double gap = fresh ? 0 : rawGap;
+            if (countGap && gap > 120 && gap < 40 * 86400) { notRunning += gap; on += gap; }
+            p["boot"] = bootId;
+            lastSave = Clock.Mono;
+        }
+
+        public void Tick(double dt, bool isPaused, bool isNotWatching, IEnumerable<string> warns, double? temp, double? rpm, bool pumpOk)
+        {
+            if (dt <= 0 || dt > 10) return;          // asleep (or a long stall): not "on" time
+            on += dt;
+            if (isPaused) paused += dt;
+            else if (isNotWatching) notWatching += dt;
+            foreach (string wtext in warns)
+            {
+                string key = wtext.Split(':')[0];
+                int dash = key.IndexOf(" - ", StringComparison.Ordinal);
+                if (dash >= 0) key = key.Substring(0, dash);
+                key = key.Trim(); if (key.Length > 80) key = key.Substring(0, 80);
+                double v; warnings.TryGetValue(key, out v); warnings[key] = v + dt;
+            }
+            if (temp.HasValue && (!hottestC.HasValue || temp.Value > hottestC.Value)) { hottestC = Math.Round(temp.Value, 1); hottestAt = Json.Iso(Clock.Now); }
+            if (pumpOk && rpm.HasValue && (!pumpMinRpm.HasValue || rpm.Value < pumpMinRpm.Value)) { pumpMinRpm = Math.Round(rpm.Value); pumpMinAt = Json.Iso(Clock.Now); }
+        }
+
+        public void PowerOff(string reason)
+        {
+            powerOffs.Add(new Dictionary<string, object> { { "at", Json.Iso(Clock.Now) }, { "reason", reason.Length > 200 ? reason.Substring(0, 200) : reason } });
+            if (powerOffs.Count > 20) powerOffs.RemoveRange(0, powerOffs.Count - 20);
+            Save();
+        }
+
+        public void UnexpectedShutdown(string at)
+        {
+            unexpected.Add(new Dictionary<string, object> { { "at", at } });
+            if (unexpected.Count > 20) unexpected.RemoveRange(0, unexpected.Count - 20);
+        }
+
+        Dictionary<string, object> Doc()
+        {
+            p["lastSeen"] = Json.Iso(Clock.Now);
+            p["seconds"] = new Dictionary<string, object> { { "on", Math.Round(on) }, { "paused", Math.Round(paused) }, { "notWatching", Math.Round(notWatching) }, { "notRunning", Math.Round(notRunning) } };
+            p["warnings"] = warnings.ToDictionary(kv => kv.Key, kv => (object)Math.Round(kv.Value));
+            p["powerOffs"] = powerOffs.ToArray(); p["unexpected"] = unexpected.ToArray();
+            p["hottest"] = hottestC.HasValue ? new Dictionary<string, object> { { "c", hottestC }, { "at", hottestAt } } : null;
+            p["pumpMin"] = pumpMinRpm.HasValue ? new Dictionary<string, object> { { "rpm", pumpMinRpm }, { "at", pumpMinAt } } : null;
+            return p;
+        }
+
+        public void Save()
+        {
+            lastSave = Clock.Mono;
+            try { Json.WriteDurable(path, Json.Ser.Serialize(Doc())); } catch { }
+        }
+
+        public void MaybeSave(double mono) { if (mono - lastSave >= 3600) Save(); }
+
+        public bool Due(double minDays)
+        {
+            DateTime? start = Json.Date(p, "start");
+            return start.HasValue && (Clock.Now - start.Value).TotalSeconds >= minDays * 86400;
+        }
+
+        public static string Dur(double s)
+        {
+            long t = (long)Math.Max(0, s);
+            if (t < 60) return t + " s";
+            long h = t / 3600, m = (t / 60) % 60;
+            return h > 0 && m > 0 ? h + " h " + m + " min" : h > 0 ? h + " h" : m + " min";
+        }
+
+        static string Md(DateTime d) { return d.ToString("MMM dd", CultureInfo.InvariantCulture); }
+
+        // make the report, start a new period, return it
+        public Dictionary<string, object> Report(Dictionary<string, object> selfTest, double cpuMax, double pumpMin, string what, bool pumpWatched)
+        {
+            double onS = Math.Max(1, on), offS = paused + notWatching + notRunning;
+            double pct = Math.Max(0, 100 * (1 - offS / onS));
+            string l1;
+            if (offS < 60) l1 = "Protected the whole time this PC was on (" + Dur(onS) + ").";
+            else
+            {
+                var parts = new List<string>();
+                if (paused >= 60) parts.Add("paused " + Dur(paused));
+                if (notWatching >= 60) parts.Add("not watching " + Dur(notWatching));
+                if (notRunning >= 60) parts.Add("LoopMedic not running " + Dur(notRunning));
+                l1 = "Protected " + pct.ToString("0", CultureInfo.InvariantCulture) + "% of the time this PC was on (" + Dur(onS) + "): " + string.Join(" · ", parts) + ".";
+            }
+            string l2;
+            if (powerOffs.Count == 0 && unexpected.Count == 0) l2 = "Power-offs: none.";
+            else
+            {
+                var bits = new List<string>();
+                if (powerOffs.Count > 0)
+                {
+                    var last = powerOffs[powerOffs.Count - 1] as Dictionary<string, object>;
+                    DateTime? at = Json.Date(last, "at");
+                    bits.Add(powerOffs.Count + " by LoopMedic" + (at.HasValue ? " (last " + at.Value.ToString("MMM dd, HH:mm", CultureInfo.InvariantCulture) + ": " + Json.Str(last, "reason") + ")" : ""));
+                }
+                if (unexpected.Count > 0) bits.Add(unexpected.Count + " unexpected");
+                l2 = "Power-offs: " + string.Join("; ", bits) + ".";
+            }
+            var warns = warnings.Where(kv => kv.Value >= 60).OrderByDescending(kv => kv.Value).ToList();
+            string l3 = warns.Count == 0 ? "Warnings: none." : "Warnings: " + string.Join(", ", warns.Take(4).Select(kv => kv.Key + " (" + Dur(kv.Value) + ")")) + ".";
+            DateTime? stAt = Json.Date(selfTest, "at");
+            bool stOk = Json.Str(selfTest, "ok") == "True";
+            string l4 = !stAt.HasValue ? "Self-test: not run yet." : stOk ? "Self-test: passed (" + Md(stAt.Value) + ")." : "Self-test: FAILED (" + Md(stAt.Value) + ") - " + Json.Str(selfTest, "detail") + ".";
+            string l5 = hottestC.HasValue ? "Hottest CPU: " + hottestC.Value.ToString("0", CultureInfo.InvariantCulture) + " °C (limit " + cpuMax.ToString("0", CultureInfo.InvariantCulture) + " °C, " +
+                        Math.Max(0, cpuMax - hottestC.Value).ToString("0", CultureInfo.InvariantCulture) + " °C to spare)." : "Hottest CPU: no readings.";
+            string cap = what.Length > 0 ? char.ToUpperInvariant(what[0]) + what.Substring(1) : what;
+            string l6 = !pumpWatched ? cap + ": not watched (temperature-only protection)."
+                      : pumpMinRpm.HasValue ? cap + " never below " + pumpMinRpm.Value.ToString("#,0", CultureInfo.InvariantCulture) + " rpm (warning line " + pumpMin.ToString("#,0", CultureInfo.InvariantCulture) + " rpm)."
+                      : cap + ": no readings.";
+            bool good = powerOffs.Count == 0 && unexpected.Count == 0 && notWatching + notRunning < 3600 && warns.Count == 0 && stOk;
+            DateTime? start = Json.Date(p, "start");
+            // named for the month it covers (the middle of the period), not the day it was made
+            DateTime covered = start.HasValue && start.Value < Clock.Now ? start.Value.AddTicks((Clock.Now - start.Value).Ticks / 2) : Clock.Now;
+            var rep = new Dictionary<string, object> { { "at", Json.Iso(Clock.Now) }, { "from", Json.Str(p, "start") }, { "good", good },
+                { "title", "Checkup (" + covered.ToString("MMMM", CultureInfo.InvariantCulture) + ")" },
+                { "lines", new[] { l1, l2, l3, l4, l5, l6 } } };
+            var hist = Json.ReadFile(reportsPath, 128 * 1024);
+            var lst = new List<object>();
+            object o;
+            if (hist != null && hist.TryGetValue("reports", out o) && o is object[]) lst.AddRange(((object[])o).Where(x => x is Dictionary<string, object>));
+            if (lst.Count > 11) lst.RemoveRange(0, lst.Count - 11);
+            lst.Add(rep);
+            try { Json.WriteDurable(reportsPath, Json.Ser.Serialize(new Dictionary<string, object> { { "reports", lst.ToArray() } })); } catch { }
+            string boot = Json.Str(p, "boot") ?? "";
+            p = new Dictionary<string, object> { { "start", Json.Iso(Clock.Now) }, { "boot", boot } };
+            on = paused = notWatching = notRunning = 0; warnings.Clear(); powerOffs.Clear(); unexpected.Clear();
+            hottestC = null; pumpMinRpm = null; hottestAt = pumpMinAt = null;
+            Save();
+            return rep;
+        }
+
+        public static Dictionary<string, object> Latest(string root)
+        {
+            var d = Json.ReadFile(Path.Combine(root, "checkups.json"), 128 * 1024);
+            object o;
+            if (d == null || !d.TryGetValue("reports", out o) || !(o is object[])) return null;
+            var r = ((object[])o).OfType<Dictionary<string, object>>().LastOrDefault();
+            object lines;
+            if (r == null || Json.Str(r, "title") == null || !r.TryGetValue("lines", out lines) || !(lines is object[])) return null;
+            var copy = new Dictionary<string, object>(r);
+            copy["lines"] = ((object[])lines).Take(12).Select(x => { string t = Convert.ToString(x, CultureInfo.InvariantCulture) ?? ""; return t.Length > 300 ? t.Substring(0, 300) : t; }).ToArray();
+            return copy;
+        }
+
+        // LoopMedic is running but can't protect (no sensors, broken settings): add the time since it last counted
+        // (same boot) or since boot (new boot) to "not watching", so the next checkup can't say "protected the whole
+        // time". Called each time the watchdog stops for that reason (the supervisor retries). Never throws.
+        public static void CountNotProtecting(string root, string bootId, double uptimeS)
+        {
+            try
+            {
+                var c = new Checkup(root, bootId, uptimeS, null, false, false);
+                if (c.rawGap > 0 && c.rawGap < 40 * 86400) { c.notWatching += c.rawGap; c.on += c.rawGap; }
+                c.Save();
+            }
+            catch { }
+        }
+    }
+
     // ------------------------------------------------------------------ the watchdog
     class Trip
     {
@@ -973,6 +1606,10 @@ namespace LoopMedic
     {
         static Options opt;
         static Dictionary<string, object> cfg;
+        static Recorder recorder;
+        static Checkup checkup;
+        static string pw0 = "pump";
+        static volatile Dictionary<string, object> lastShutdown;
 
         static double Cfg(string name, double def)
         {
@@ -980,22 +1617,54 @@ namespace LoopMedic
             return v ?? def;
         }
 
+        static double Limit(string name, double value, double hi, double? lo = null)
+        {
+            double v = Math.Min(value, hi);
+            if (lo.HasValue) v = Math.Max(v, lo.Value);
+            if (v != value) Log.Write(name + " = " + F(value) + " is outside the safe range - using " + F(v) + ".");
+            return v;
+        }
+
         static void WriteStatus(Dictionary<string, object> st)
         {
             try { Json.WriteAtomic(Paths.Status, st); } catch { }
         }
+        // The supervisor retries every 30 s while this lasts: the log line and the Event Viewer error are written
+        // once an hour per problem (same boot), not 120 times. The tray status is still written every time.
         static void Fatal(string logText, string degradedText, int code)
         {
-            Log.Write("ERROR: " + logText);
-            Events.Error(Events.Degraded, "LoopMedic is NOT protecting this PC: " + degradedText);
+            string bid = CurrentBootId();
+            if (FatalIsNew(bid, logText))
+            {
+                Log.Write("ERROR: " + logText);
+                Events.Error(Events.Degraded, "LoopMedic is NOT protecting this PC: " + degradedText);
+            }
+            Checkup.CountNotProtecting(Paths.Root, bid, Recorder.BootClock());   // for the monthly checkup
             WriteStatus(new Dictionary<string, object> {
                 { "at", Json.Iso(Clock.Now) }, { "state", "DEGRADED" }, { "version", Program.Version },
                 { "degraded", new[] { degradedText } }, { "fans", new object[0] } });
+            Mail.SendNotProtecting(Paths.Root, bid, degradedText);
+        }
+
+        static bool FatalIsNew(string bootId, string text)
+        {
+            string mark = Path.Combine(Paths.Root, "last-error.json");
+            try
+            {
+                var d = Json.ReadFile(mark, 16 * 1024);
+                DateTime? at = d != null ? Json.Date(d, "at") : null;
+                if (d != null && Json.Str(d, "boot") == bootId && Json.Str(d, "text") == text && at.HasValue
+                    && Clock.Now >= at.Value && Clock.Now - at.Value < TimeSpan.FromHours(1)) return false;
+                Json.WriteAtomic(mark, new Dictionary<string, object> { { "boot", bootId }, { "text", text }, { "at", Json.Iso(Clock.Now) } });
+            }
+            catch { }
+            return true;
         }
 
         public static int Run(Options o)
         {
             opt = o;
+            string[] prevTail = Recorder.LogTail(Paths.Log, 60);   // the end of the previous run, before this run logs anything
             // One watchdog per install folder.
             bool created;
             var mutex = new Mutex(false, "Global\\LoopMedicWorker-" + (Paths.Root.ToLowerInvariant().GetHashCode() & 0x7fffffff), out created);
@@ -1026,6 +1695,7 @@ namespace LoopMedic
             // Air cooler mode: the CPU fan takes the pump's place. Same rules, only the wording changes.
             bool air = (Json.Str(cfg, "CoolerType") ?? "").Trim().ToLowerInvariant() == "air";
             string Pw = air ? "CPU fan" : "Pump", pw = air ? "CPU fan" : "pump";
+            pw0 = pw;
 
             // ---- sensors ----
             ISensorSource src;
@@ -1086,6 +1756,18 @@ namespace LoopMedic
                 limitSource = known != null ? known.Family + " table" : "fallback";
                 Log.Write("CpuMaxTempC was off or out of range - the temperature trip can't be turned off; using " + F(cpuMaxTempC) + " C (" + limitSource + ").");
             }
+            // Timing limits: the ranges setup accepts, enforced here too, so a hand edit (CpuHotSeconds: 999999)
+            // can't quietly switch a trip off. Only the slow end is limited - a quicker trip is never changed.
+            pumpFailSeconds = Limit("PumpFailSeconds", pumpFailSeconds, 120);
+            pumpFailCool = Limit("PumpFailSecondsCool", pumpFailCool, 600);
+            cpuHotSeconds = Limit("CpuHotSeconds", cpuHotSeconds, 300);
+            coolCpuTempC = Limit("CoolCpuTempC", coolCpuTempC, Math.Min(90, cpuMaxTempC - 5));
+            pumpStoppedRpm = Limit("PumpStoppedRpm", pumpStoppedRpm, 1000, 0);
+            pollSeconds = Limit("PollSeconds", pollSeconds, 10);
+            graceSeconds = Limit("StartupGraceSeconds", graceSeconds, 120);
+            delaySeconds = (int)Limit("ShutdownDelaySeconds", delaySeconds, 120);
+            hotDelaySeconds = (int)Limit("HotShutdownDelaySeconds", hotDelaySeconds, Math.Min(60, delaySeconds));
+            rearmSeconds = Limit("RearmSeconds", rearmSeconds, 3600);
             bool tempCheckOn = cpuTemp != null;
             // A pump that has read "stopped" since boot isn't trusted (a misplugged speed cable reads 0 too), so the
             // normal pump trip waits for one good reading. Second path: it trips anyway if the CPU confirms the cooler
@@ -1140,9 +1822,11 @@ namespace LoopMedic
 
             // ---- email alerts (optional: mail.json) ----
             Mail.Start(Paths.Root);
+            if (!simulating) Mail.ProtectingAgain(Paths.Root);
 
             // ---- why did the PC turn off last time? ----
             Dictionary<string, object> lastOff = Json.ReadFile(Paths.LastPowerOff, 16 * 1024);
+            Dictionary<string, object> freshOff = lastOff != null && !Json.Bool(lastOff, "reported") ? new Dictionary<string, object>(lastOff) : null;
             if (lastOff != null && !Json.Bool(lastOff, "reported"))
             {
                 string msg = "Last power-off by LoopMedic: " + Json.Str(lastOff, "at") + " - " + Json.Str(lastOff, "reason");
@@ -1158,6 +1842,83 @@ namespace LoopMedic
             // boot only warns for it. Cleared (in last-poweroff.json) the first time the pump reads OK.
             bool neverSpunGuard = lastOff != null && Json.Str(lastOff, "kind") == "neverspun" && !Json.Bool(lastOff, "cleared");
             if (neverSpunGuard) Log.Write("Last power-off was for a " + pw + " that never spun. Not powering off again for that until the " + pw + " spins (the CPU trip still works).");
+
+            // ---- power-off log: move the previous boot's recording aside FIRST; judge how that boot ended on a
+            // background thread (reading Windows' event log must never hold up the start of protection)
+            Dictionary<string, object> fakeEnv = opt.FakeSensors != null ? Json.ReadFile(opt.FakeSensors, 1024 * 1024) : null;
+            string bootId = fakeEnv != null ? (Json.Str(fakeEnv, "bootId") ?? "") : Recorder.ReadBootId();
+            var flightInfo = new Dictionary<string, object> {
+                { "pumpLabel", pw }, { "pumpWatched", pump != null || simulating }, { "pumpMin", pumpMinRpm }, { "pumpStopped", pumpStoppedRpm },
+                { "cpuMax", tempCheckOn ? cpuMaxTempC : 0 } };
+            Dictionary<string, object> prevFlight;
+            try
+            {
+                recorder = new Recorder(Paths.Root, pollSeconds, bootId, flightInfo);
+                prevFlight = recorder.Start();
+            }
+            catch (Exception e)   // a damaged file must never stop protection: set it aside, start fresh
+            {
+                Log.Write("Power-off log: flight.json was damaged (" + e.Message + ") - kept as flight.json.bad, starting a new one. Protection is not affected.");
+                SetAside(recorder != null ? recorder.PathNow : Path.Combine(Paths.Root, "flight.json"));
+                recorder = new Recorder(Paths.Root, pollSeconds, bootId, flightInfo);
+                prevFlight = recorder.Start(true);
+            }
+            try { checkup = new Checkup(Paths.Root, bootId, Recorder.BootClock(), recorder.ResumedAt); }
+            catch (Exception e)
+            {
+                Log.Write("Monthly checkup: checkup-period.json was damaged (" + e.Message + ") - kept as .bad, starting a new period. Protection is not affected.");
+                SetAside(Path.Combine(Paths.Root, "checkup-period.json"));
+                checkup = new Checkup(Paths.Root, bootId, Recorder.BootClock(), recorder.ResumedAt, true);
+            }
+            if (prevFlight == null)
+            {
+                var kept = Json.ReadFile(recorder.PathPrev, 256 * 1024);
+                object ks;
+                lastShutdown = kept != null && kept.TryGetValue("shutdown", out ks) ? ks as Dictionary<string, object> : null;
+                if (lastShutdown != null && Json.Str(lastShutdown, "kind") == null) lastShutdown = null;
+                checkup.Save();
+            }
+            else
+            {
+                var judgeThread = new Thread(delegate ()
+                {
+                    try
+                    {
+                        List<Dictionary<string, object>> evs = new List<Dictionary<string, object>>();
+                        if (freshOff == null && !Json.Bool(prevFlight, "cleanStop"))
+                        {
+                            if (fakeEnv != null)
+                            {
+                                object fe;
+                                if (fakeEnv.TryGetValue("shutdownEvents", out fe) && fe is object[]) evs.AddRange(((object[])fe).OfType<Dictionary<string, object>>());
+                            }
+                            else
+                            {
+                                try { evs = Recorder.ReadShutdownEvents(Recorder.BootClock()); }
+                                catch (Exception e) { Log.Write("Couldn't read Windows' shutdown events (" + e.Message + ")."); }
+                            }
+                        }
+                        var js = Recorder.Judge(prevFlight, freshOff, evs);
+                        if (js != null)
+                        {
+                            prevFlight["shutdown"] = js;
+                            prevFlight["logTail"] = Recorder.TailUntil(prevTail, Json.Date(prevFlight, "savedAt"), 15);
+                            try { Json.WriteDurable(recorder.PathPrev, Json.Ser.Serialize(prevFlight)); } catch { }
+                            if (Json.Str(js, "kind") == "unexpected")
+                            {
+                                Log.Write("The PC powered off unexpectedly last time (" + Json.Str(js, "kindLine") + " Last reading " + Json.Str(prevFlight, "savedAt") + "). " + Json.Str(js, "verdictText"));
+                                lock (checkup) checkup.UnexpectedShutdown(Json.Str(js, "at"));
+                            }
+                        }
+                        lastShutdown = js;
+                    }
+                    catch (Exception e) { Log.Write("Power-off log: couldn't judge the last shutdown (" + e.Message + ")."); }
+                    lock (checkup) checkup.Save();
+                }) { IsBackground = true, Name = "last-shutdown" };
+                judgeThread.Start();
+            }
+            Dictionary<string, object> latestRep = Checkup.Latest(Paths.Root);
+            bool recorderErr = false;
 
             // ---- state ----
             double started = Clock.Mono;
@@ -1200,7 +1961,7 @@ namespace LoopMedic
                 if (o.SimulateStall > 0 && !stallSimDone && readStart - started >= 4) { stallSimDone = true; Thread.Sleep(TimeSpan.FromSeconds(o.SimulateStall)); }
                 if (o.CrashAfter > 0 && readStart - started >= o.CrashAfter) { Log.Write("TEST: simulated crash."); Environment.Exit(1); }
                 if (o.HangAfter > 0 && readStart - started >= o.HangAfter) { Log.Write("TEST: simulated hang."); Thread.Sleep(Timeout.Infinite); }
-                if (o.Parent > 0 && !ParentAlive(o.Parent)) { Log.Write("Supervisor is gone - exiting (it will be restarted)."); src.Close(); return 0; }
+                if (o.Parent > 0 && !ParentAlive(o.Parent)) { Log.Write("Supervisor is gone - exiting (it will be restarted)."); recorder.StopClean(); lock (checkup) checkup.Save(); src.Close(); return 0; }
                 try { src.Update(); }
                 catch (Exception e) { Log.Write("Sensor update failed: " + e.Message); continue; }
                 double now = Clock.Mono;
@@ -1282,10 +2043,10 @@ namespace LoopMedic
                         (glitches > 0 ? ", " + glitches + " one-reading " + pw + " glitch" + (glitches == 1 ? "" : "es") + " ignored" : "") + ")");
                     lastHeartbeat = now; maxTemp = null; minRpm = null; maxRpm = null; glitches = 0;
                 }
-                if (endNow) { Log.Write("Test duration reached - exiting."); src.Close(); return 0; }
+                if (endNow) { Log.Write("Test duration reached - exiting."); recorder.StopClean(); lock (checkup) checkup.Save(); src.Close(); return 0; }
 
                 // ---- requests from the tray app ----
-                // Pause: read once per new request and turned into a monotonic deadline, at most 2 h from when
+                // Pause: read once per new request and turned into a monotonic deadline, at most 30 min from when
                 // the request was WRITTEN, never from a file dated in the future. Clock changes can't stretch it.
                 DateTime pauseW;
                 DateTime? pv = Control.Read("pause.json", "until", out pauseW);
@@ -1294,7 +2055,7 @@ namespace LoopMedic
                     pauseFileWritten = pauseW;
                     if (pauseW <= wall.AddMinutes(5))
                     {
-                        DateTime limit = pauseW.AddHours(2);
+                        DateTime limit = pauseW.AddMinutes(30);
                         DateTime until = pv.Value < limit ? pv.Value : limit;
                         double remaining = (until - wall).TotalSeconds;
                         pauseEndMono = remaining > 0 ? now + remaining : 0;
@@ -1500,6 +2261,23 @@ namespace LoopMedic
                         FinishSelfTest(ok, ok ? "power-off path works (permission granted)" : (code == 5 ? "no permission to power off" : (exited ? "helper exit code " + code : "helper didn't finish in 30 s")), out selfTestProblem);
                         nextSelfTestMono = now + (ok ? o.SelfTestIntervalHours * 3600 : Math.Min(24 * 3600, o.SelfTestIntervalHours * 3600));
                         selfTestProc = null;
+                        // monthly checkup, right after the self-test so it always carries a fresh result
+                        try
+                        {
+                            Dictionary<string, object> rep = null;
+                            lock (checkup) if (checkup.Due(o.CheckupMinDays)) rep = checkup.Report(Json.ReadFile(Paths.SelfTest, 16 * 1024), cpuMaxTempC, pumpMinRpm, pw, pump != null || simulating);
+                            if (rep != null)
+                            {
+                                latestRep = rep;
+                                bool good = Json.Bool(rep, "good");
+                                string[] lines = (string[])rep["lines"];
+                                string verdict = good ? "all good" : "needs a look";
+                                Log.Write("Monthly checkup: " + verdict + ". " + string.Join(" ", lines));
+                                if (Mail.MonthlyOn)
+                                    Mail.Send("Monthly checkup: " + verdict, string.Join("\r\n", lines) + "\r\n\r\nLoopMedic is running on this PC. This email comes once a month (\"MonthlyCheckup\" in mail.json).", !good);
+                            }
+                        }
+                        catch (Exception e) { Log.Write("Monthly checkup error (protection not affected): " + e.Message); }
                     }
                 }
 
@@ -1515,10 +2293,39 @@ namespace LoopMedic
                 // ---- early warning: health samples (warning only, never a trip) ----
                 if (health != null)
                 {
-                    bool settled = elapsed >= healthWarmup && now - lastWakeMono >= healthWarmup;
-                    if (settled && !paused && trip == null && pumpEverOk && !pumpBadSince.HasValue && rpm.HasValue && rpm.Value > pumpStoppedRpm)
-                        health.Add(rpm.Value, temp, load);
-                    health.Tick(wall, now);
+                    try
+                    {
+                        bool settled = elapsed >= healthWarmup && now - lastWakeMono >= healthWarmup;
+                        if (settled && !paused && trip == null && pumpEverOk && !pumpBadSince.HasValue && rpm.HasValue && rpm.Value > pumpStoppedRpm)
+                            health.Add(rpm.Value, temp, load);
+                        health.Tick(wall, now);
+                    }
+                    catch (Exception e)
+                    {
+                        Log.Write("Early warning error - switched off until LoopMedic restarts (" + e.Message + "). Protection is not affected.");
+                        health = null;
+                    }
+                }
+
+                // ---- power-off log + monthly checkup (they only record and never change the protection; a problem in
+                // them can't stop this loop: the checks above have already run, the status below still runs)
+                try
+                {
+                    recorder.Add(rpm, temp, load);
+                    bool nearLimit = tempCheckOn && temp.HasValue && temp.Value >= cpuMaxTempC - 10;
+                    bool slow = (pump != null || simulating) && pumpEverOk && rpm.HasValue && rpm.Value < pumpMinRpm;
+                    bool trouble = trip != null || pumpBadSince.HasValue || hotSince.HasValue || neverSpunSince.HasValue || nearLimit || slow || recorder.Climb60() >= 10;
+                    recorder.Tick(trouble);
+                    bool notWatching = degraded.Any(d => d.Contains("NOT watched") || d.Contains("not responding") || d.Contains("could NOT protect") || d.Contains("self-test FAILED"));
+                    lock (checkup)
+                    {
+                        checkup.Tick(gap, paused, notWatching, degraded, temp, rpm, pumpEverOk && trip == null);
+                        checkup.MaybeSave(now);
+                    }
+                }
+                catch (Exception e)
+                {
+                    if (!recorderErr) { recorderErr = true; Log.Write("Power-off log / checkup error (protection not affected): " + e.Message); }
                 }
 
                 // ---- status for the tray app ----
@@ -1550,6 +2357,10 @@ namespace LoopMedic
                     { "tripKind", trip != null ? trip.Kind : null }, { "tripReason", trip != null ? trip.Reason : null },
                     { "tripDeadline", trip != null ? Json.Iso(wall.AddSeconds(trip.DeadlineMono - now)) : null },
                     { "lastPowerOff", lastOffStatus },
+                    // power-off log: the tray shows it for a day after the shutdown ("View log")
+                    { "lastShutdown", ShutdownForStatus(lastShutdown, wall) },
+                    { "checkup", latestRep != null ? new Dictionary<string, object> { { "at", Json.Str(latestRep, "at") }, { "title", Json.Str(latestRep, "title") },
+                                                                                       { "good", Json.Bool(latestRep, "good") }, { "lines", latestRep["lines"] } } : null },
                     { "mail", Mail.On },
                     { "earlyWarning", health != null },
                     // early warning: the tray shows it once as a Windows notification (never in the panel)
@@ -1561,6 +2372,28 @@ namespace LoopMedic
         }
 
         static LhmSensors OpenLhm() { return new LhmSensors(); }
+
+        static string CurrentBootId()
+        {
+            try
+            {
+                var fe = opt != null && opt.FakeSensors != null ? Json.ReadFile(opt.FakeSensors, 1024 * 1024) : null;
+                return fe != null ? (Json.Str(fe, "bootId") ?? "") : Recorder.ReadBootId();
+            }
+            catch { return ""; }
+        }
+
+        static void SetAside(string path)
+        {
+            try { if (File.Exists(path)) { if (File.Exists(path + ".bad")) File.Delete(path + ".bad"); File.Move(path, path + ".bad"); } } catch { }
+        }
+
+        static Dictionary<string, object> ShutdownForStatus(Dictionary<string, object> js, DateTime wall)
+        {
+            if (js == null) return null;
+            DateTime? at = Json.Date(js, "at");
+            return at.HasValue && (wall - at.Value).TotalHours < 24 ? js : null;
+        }
 
         static double SelfTestDue(Dictionary<string, object> st, Options o)
         {
@@ -1623,13 +2456,21 @@ namespace LoopMedic
             else
             {
                 Events.Warn(Events.Tripped, (dry ? "DRY RUN - " : "") + "LoopMedic tripped: " + reason + ". Powering off in " + delay + " s unless cancelled.");
-                // sent in the background - never holds up the countdown
-                Mail.Send((dry ? "DRY RUN - " : "") + "POWERING OFF", "LoopMedic tripped: " + reason + ".\r\n\r\nThe PC powers off in " + delay +
-                          " s unless someone cancels it at the PC (" + wall.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + ").", true);
             }
 
             // The countdown + forced power-off run in their own process (keeps going even if this loop stalls).
             StartHelper(kind, reason, delay, wall, dry, false);
+            if (kind != "test")
+            {
+                // all of this AFTER the power-off has started: the saves happen on the recorder's thread, the email
+                // is sent in the background - nothing here can hold up the countdown
+                string minute = "";
+                try { recorder.MarkTrip(kind, reason); lock (checkup) { if (!opt.DryRun) checkup.PowerOff(reason); } }
+                catch (Exception e) { Log.Write("Power-off log error (the power-off is still armed): " + e.Message); }
+                try { minute = recorder.Last60sText(pw0); } catch { }
+                Mail.Send((dry ? "DRY RUN - " : "") + "POWERING OFF", "LoopMedic tripped: " + reason + ".\r\n\r\nThe PC powers off in " + delay +
+                          " s unless someone cancels it at the PC (" + wall.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + ")." + (minute.Length > 0 ? "\r\n\r\n" + minute : ""), true);
+            }
 
             if (!dry)
             {

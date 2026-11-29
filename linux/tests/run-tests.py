@@ -279,9 +279,9 @@ def t_pause_capped():
     r.control("pause.json", "until", datetime(2099, 1, 1), mtime=datetime.now() + timedelta(hours=3))
     time.sleep(3); s2 = r.status()["state"]
     r.wait(); p = []
-    want = datetime.now() + timedelta(hours=2)
+    want = datetime.now() + timedelta(minutes=30)
     ok = pu and abs((datetime.fromisoformat(pu[:19]) - want).total_seconds()) < 120
-    expect(ok, f"2099 pause capped to ~2 h ({pu})", p)
+    expect(ok, f"2099 pause capped to ~30 min ({pu})", p)
     expect(s2 == "PAUSED", f"future-dated file ignored, earlier pause kept ({s2})", p)
     return p
 
@@ -764,6 +764,7 @@ def t_mail_on_trip_password_scrambled():
     expect(any("POWERING OFF" in s for s in smtp.subjects()), f"power-off email received ({smtp.subjects()})", p)
     expect(any(base64.b64decode(l).decode(errors="replace") == "hunter2-test" for l in smtp.logins if l), "server got the real password back", p)
     expect("WOULD POWER OFF NOW" in log, "the power-off still happened", p)
+    expect(any("POWERING OFF" in m and "Readings from the last minute" in m for m in smtp.mails), "power-off email carries the last minute", p)
     return p
 
 
@@ -816,6 +817,280 @@ def t_temperature_only():
     r.wait(); p = []
     expect(st["state"] in ("ARMED", "STARTING"), f"temperature-only still armed ({st['state']})", p)
     expect("temperature-only protection" in r.log(), "logged", p)
+    return p
+
+
+
+# ----------------------------------------------------------------- power-off log + checkup (2.4.0)
+def set_boot(rig, boot):
+    w(os.path.join(rig.root, "proc", "sys", "kernel", "random", "boot_id"), boot + "\n")
+
+
+def flight_doc(boot, temps, rpms, clean=False, cpu_max=90, step=1.0):
+    t0 = 1000.0
+    samples = [[t0 + i * step, rpm, tc, 20] for i, (tc, rpm) in enumerate(zip(temps, rpms))]
+    return {"v": 1, "version": "2.4.0", "bootId": boot, "savedAt": (datetime.now() - timedelta(minutes=5)).astimezone().isoformat(),
+            "savedT": samples[-1][0] if samples else 0, "trip": None, "cleanStop": clean, "samples": samples,
+            "pumpLabel": "pump", "pumpWatched": True, "pumpMin": 500, "pumpStopped": 150, "cpuMax": cpu_max}
+
+
+def read_rig_json(rig, name):
+    try:
+        with open(os.path.join(rig.root, name), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def parse_iso_age(s):
+    try:
+        return (datetime.now().astimezone() - datetime.fromisoformat(s)).total_seconds()
+    except (TypeError, ValueError):
+        return 1e9
+
+
+def t_flight_clean_stop_and_new_boot():
+    r = Rig("flight_clean"); set_boot(r, "boot-a")
+    r.start(duration=8); r.wait(); p = []
+    f1 = read_rig_json(r, "flight.json") or {}
+    expect(f1.get("cleanStop") is True and f1.get("bootId") == "boot-a", f"normal stop saved as clean ({f1.get('cleanStop')})", p)
+    expect(len(f1.get("samples") or []) >= 4, f"readings recorded ({len(f1.get('samples') or [])})", p)
+    set_boot(r, "boot-b")
+    r.start(duration=6); time.sleep(4); st = r.status(); r.wait()
+    prev = read_rig_json(r, "flight-previous.json") or {}
+    expect(prev.get("bootId") == "boot-a", "the earlier boot's recording was moved aside", p)
+    expect(st.get("lastShutdown") is None, f"a clean shutdown shows nothing ({st.get('lastShutdown')})", p)
+    expect("unexpectedly" not in r.log(), "no unexpected-shutdown line", p)
+    return p
+
+
+def t_flight_same_boot_restart_continues():
+    r = Rig("flight_restart"); set_boot(r, "boot-a")
+    w(os.path.join(r.root, "flight.json"), json.dumps(flight_doc("boot-a", [50] * 20, [2400] * 20)))
+    r.start(duration=6); r.wait(); p = []
+    f = read_rig_json(r, "flight.json") or {}
+    expect(not os.path.exists(os.path.join(r.root, "flight-previous.json")), "same boot (service restart): nothing moved aside", p)
+    expect(len(f.get("samples") or []) >= 22, f"earlier readings kept ({len(f.get('samples') or [])})", p)
+    return p
+
+
+def t_flight_unexpected_verdicts():
+    cases = {"heat": ([60 + i for i in range(30)], [2400] * 25 + [0] * 5),     # pump stopped + CPU climbing to 89
+             "normal": ([45] * 30, [2400] * 30),
+             "high": ([78] * 30, [2400] * 30),
+             "nodata": ([], [])}
+    rigs = {}
+    for k, (temps, rpms) in cases.items():
+        r = Rig(f"flight_{k}"); set_boot(r, "boot-new")
+        w(os.path.join(r.root, "flight.json"), json.dumps(flight_doc("boot-old", temps, rpms)))
+        w(os.path.join(r.root, "pg.log"), "2026-11-28 10:00:00  OK  pump 2400 rpm, CPU 45 C  (previous run)\n")
+        rigs[k] = r.start(duration=6)
+    time.sleep(4)
+    p = []
+    for k, r in rigs.items():
+        st = r.status(); r.wait()
+        ls = st.get("lastShutdown") or {}
+        expect(ls.get("kind") == "unexpected" and ls.get("verdict") == k, f"{k}: verdict {ls.get('verdict')} ({ls.get('verdictText')})", p)
+        prev = read_rig_json(r, "flight-previous.json") or {}
+        expect((prev.get("shutdown") or {}).get("verdict") == k and any("previous run" in x for x in prev.get("logTail") or []),
+               f"{k}: verdict + previous log lines saved with the recording", p)
+    expect("powered off unexpectedly" in rigs["heat"].log(), "logged at start-up", p)
+    ck = read_rig_json(rigs["normal"], "checkup-period.json") or {}
+    expect(len(ck.get("unexpected") or []) == 1, "counted for the monthly checkup", p)
+    return p
+
+
+def t_flight_loopmedic_poweroff():
+    r = Rig("flight_lm"); set_boot(r, "boot-new")
+    w(os.path.join(r.root, "flight.json"), json.dumps(flight_doc("boot-old", [70] * 30, [0] * 30)))
+    w(os.path.join(r.root, "last-poweroff.json"), json.dumps({"at": datetime.now().astimezone().isoformat(), "reason": "pump stopped (0 rpm)",
+                                                              "kind": "pump", "armed": True, "reported": False}))
+    r.start(duration=6); time.sleep(4); st = r.status(); r.wait(); p = []
+    ls = st.get("lastShutdown") or {}
+    expect(ls.get("kind") == "loopmedic" and "pump stopped" in (ls.get("reason") or ""), f"LoopMedic's own power-off ({ls})", p)
+    return p
+
+
+def t_flight_trip_saves_at_once():
+    r = Rig("flight_trip", temp=92); set_boot(r, "boot-a")
+    r.start(duration=14)
+    time.sleep(4); r.set_pump(0)
+    time.sleep(8)
+    f = read_rig_json(r, "flight.json") or {}
+    r.wait(); p = []
+    expect((f.get("trip") or {}).get("kind") == "pump", f"trip saved straight away ({f.get('trip')})", p)
+    expect(any(x[1] == 0 for x in f.get("samples") or []), "the stopped pump is in the recording", p)
+    return p
+
+
+def t_flight_disk_problem_never_stops_protection():
+    r = Rig("flight_ro", temp=92); set_boot(r, "boot-a")
+    os.makedirs(os.path.join(r.root, "flight.json.tmp"), exist_ok=True)     # the temp file can't be created
+    r.start(duration=14)
+    time.sleep(4); r.set_pump(0)
+    r.wait(); log = r.log(); p = []
+    expect("WOULD POWER OFF NOW" in log, "the trip still happened", p)
+    expect(log.count("Power-off log: couldn't save") == 1, f"logged once, not every save ({log.count('Power-off log: couldn')})", p)
+    expect("Loop error" not in log, "no loop errors", p)
+    return p
+
+
+def t_damaged_records_never_stop_protection():
+    """Every record file the service reads at start, damaged in odd ways: it still starts, watches and trips."""
+    now = datetime.now().astimezone().isoformat()
+    cases = {
+        "same_boot_bad_samples": {"flight.json": json.dumps({"v": 1, "bootId": "boot-a", "samples": 5, "savedAt": 7})},
+        "not_json": {"flight.json": "\x00 not json {", "flight-previous.json": json.dumps({"v": 1, "shutdown": "x", "samples": "y"})},
+        "odd_old_recording": {"flight.json": json.dumps({"v": 1, "bootId": "old", "cleanStop": False, "cpuMax": "hot",
+                                                         "samples": [["x", 1, 2, 3], [1, "a", "b", None], [2, 2400, 50, 10]]})},
+        "bad_checkup": {"checkup-period.json": json.dumps({"start": "2026-11-01T00:00:00", "seconds": [], "warnings": 5,
+                                                           "hottest": {"c": "hot"}, "powerOffs": {"a": 1}, "lastSeen": 3, "boot": 9})},
+        "bad_history": {"checkups.json": json.dumps({"reports": [{"title": 5, "lines": 3}, "x", {"title": "Checkup (May)", "lines": "no"}]})},
+    }
+    rigs = []
+    for name, files in cases.items():
+        r = Rig("damaged_" + name, temp=92); set_boot(r, "boot-a")
+        for fn, text in files.items():
+            w(os.path.join(r.root, fn), text)
+        r.start(duration=14)
+        rigs.append((name, r))
+    time.sleep(4)
+    for _, r in rigs:
+        r.set_pump(0)
+    p = []
+    for name, r in rigs:
+        r.wait(); log = r.log()
+        expect("WOULD POWER OFF NOW" in log, f"{name}: the trip still happened", p)
+        expect("Loop error" not in log and "checkup error" not in log, f"{name}: no loop / recorder errors", p)
+        st = r.status()
+        expect(st.get("state") in ("TRIPPED", "ARMED", "WATCHING", "DEGRADED"), f"{name}: status written ({st.get('state')})", p)
+    return p
+
+
+def t_not_protecting_time_counts_in_checkup():
+    """Broken settings (nothing can be watched): that time counts as "not watching" for the next checkup."""
+    r = Rig("not_protecting"); set_boot(r, "boot-a")
+    w(os.path.join(r.root, "config.json"), "{ not json")
+    ago = (datetime.now() - timedelta(minutes=10)).astimezone().isoformat()
+    w(os.path.join(r.root, "checkup-period.json"), json.dumps({"start": ago, "seconds": {"on": 100}, "boot": "boot-a", "lastSeen": ago}))
+    r.start(duration=4)
+    code = r.wait(); p = []
+    d = read_rig_json(r, "checkup-period.json") or {}
+    nw = (d.get("seconds") or {}).get("notWatching", 0)
+    expect(code == 4, f"exit {code}, want 4", p)
+    expect(590 <= nw <= 700, f"~10 min counted as not watching ({nw})", p)
+    return p
+
+
+def t_clean_stop_never_overwritten():
+    """A routine save that is already on its way can't land after the normal-stop save (would look 'unexpected')."""
+    import importlib.util
+    import types
+    sys.modules.setdefault("grp", types.ModuleType("grp"))
+    spec = importlib.util.spec_from_file_location("lm_unit", SRC)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    d = tempfile.mkdtemp(prefix="lm-race-")
+    rec = m.Recorder(d, lambda *a, **k: None, 2, "boot-a", {})
+    rec.start(fresh=True)
+    rec.add(2400, 45, 10)
+    routine = rec.doc()          # taken before the stop, written after it
+    rec.stop_clean()
+    rec._write(routine)
+    p = []
+    expect(json.load(open(os.path.join(d, "flight.json")))["cleanStop"] is True, "the clean mark survived", p)
+    return p
+
+
+def t_damaged_health_never_stops_protection():
+    """Early warning on, health.json damaged: the service starts, warns nothing odd, and still trips."""
+    r = Rig("health_damaged", temp=92, EarlyWarning=True); set_boot(r, "boot-a")
+    w(os.path.join(r.root, "health.json"), json.dumps({"warnedDrop": "x", "normal": [1], "warning": 5, "learnFrom": 7}))
+    w(os.path.join(r.root, "health-samples.jsonl"), '{"at": "2026-11-01T00:00:00", "bands": {"all": ["a", 1, 2]}}\n[1,2]\n')
+    r.start(duration=14)
+    time.sleep(4); r.set_pump(0)
+    r.wait(); log = r.log(); p = []
+    expect("WOULD POWER OFF NOW" in log, "the trip still happened", p)
+    expect("Loop error" not in log and "Traceback" not in log, "no loop errors", p)
+    return p
+
+
+def t_timing_limits_enforced():
+    """A hand-edited config can't make a trip wait forever: the slow end is limited, a quick trip is untouched."""
+    r = Rig("timing_limits", CpuHotSeconds=999999, ShutdownDelaySeconds=100000, PumpStoppedRpm=-50, PumpFailSeconds=1)
+    r.start(duration=5)
+    r.wait(); log = r.log(); p = []
+    expect("CpuHotSeconds = 999999 is outside the safe range - using 300" in log, "CPU hot time limited to 300 s", p)
+    expect("ShutdownDelaySeconds = 100000 is outside the safe range - using 120" in log, "countdown limited to 120 s", p)
+    expect("PumpStoppedRpm = -50 is outside the safe range - using 0" in log, "stopped line can't go below 0", p)
+    expect("PumpFailSeconds" not in log.split("started")[0], "a quicker pump trip is left alone", p)
+    return p
+
+
+def t_not_protecting_email_once_then_back():
+    """Can't protect (broken settings): one NOT PROTECTING email per boot, then "Protecting again" once it's fixed."""
+    smtp = FakeSmtp()
+    r = Rig("np_mail"); set_boot(r, "boot-a"); write_mail(r, smtp.port)
+    good = open(os.path.join(r.root, "config.json"), encoding="utf-8").read()
+    w(os.path.join(r.root, "config.json"), "{ not json")
+    r.start(duration=4); r.wait()
+    r.start(duration=4); r.wait()            # the same problem again, same boot: no second email
+    w(os.path.join(r.root, "config.json"), good)
+    r.start(duration=8); r.wait()
+    time.sleep(1)
+    subs = smtp.subjects(); p = []
+    expect(sum("NOT PROTECTING" in s for s in subs) == 1, f"one NOT PROTECTING email ({subs})", p)
+    expect(any("Protecting again" in s for s in subs), f"protecting-again email ({subs})", p)
+    expect(not os.path.exists(os.path.join(r.root, "not-protecting-mail.json")), "marker cleared", p)
+    return p
+
+
+def t_checkup_monthly_report_and_email():
+    smtp = FakeSmtp()
+    good = Rig("checkup_good"); set_boot(good, "boot-a")
+    m = mail_json(smtp.port); m["MonthlyCheckup"] = True
+    w(os.path.join(good.root, "mail.json"), json.dumps(m))
+    start = (datetime.now() - timedelta(days=31)).astimezone().isoformat()
+    w(os.path.join(good.root, "checkup-period.json"), json.dumps({"start": start, "seconds": {"on": 86400 * 20}, "boot": "boot-a",
+                                                                   "lastSeen": datetime.now().astimezone().isoformat()}))
+    bad = Rig("checkup_bad"); set_boot(bad, "boot-a")
+    w(os.path.join(bad.root, "checkup-period.json"), json.dumps({"start": start, "seconds": {"on": 86400 * 20, "notWatching": 7200},
+                                                                  "powerOffs": [{"at": start, "reason": "pump stopped (0 rpm)"}]}))
+    early = Rig("checkup_early"); set_boot(early, "boot-a")
+    w(os.path.join(early.root, "checkup-period.json"), json.dumps({"start": (datetime.now() - timedelta(days=3)).astimezone().isoformat()}))
+    for r in (good, bad, early):
+        r.start("--selftest-min-uptime", 3, duration=10)
+    time.sleep(8); sg = good.status(); sb = bad.status()
+    for r in (good, bad, early):
+        r.wait()
+    time.sleep(2); p = []
+    cg, cb = sg.get("checkup") or {}, sb.get("checkup") or {}
+    expect(cg.get("good") is True and len(cg.get("lines") or []) == 6, f"good month: 6 lines, all good ({cg})", p)
+    month = f"Checkup ({datetime.now() - timedelta(days=15.5):%B})"   # named for the month it covers, not the day made
+    expect(cg.get("title") == month, f"title = {month} ({cg.get('title')})", p)
+    expect(cb.get("good") is False and any("by LoopMedic" in x for x in cb.get("lines") or []), f"bad month: needs a look ({cb.get('lines')})", p)
+    expect(any("Monthly checkup: all good" in x for x in smtp.subjects()), f"opt-in email sent ({smtp.subjects()})", p)
+    expect("Monthly checkup" not in early.log(), "no report before 20 days", p)
+    np = read_rig_json(good, "checkup-period.json") or {}
+    expect(parse_iso_age(np.get("start")) < 120, "a new period started", p)
+    return p
+
+
+def t_checkup_counts_time_not_running():
+    r = Rig("checkup_gap"); set_boot(r, "boot-a")
+    seen = (datetime.now() - timedelta(minutes=30)).astimezone().isoformat()
+    w(os.path.join(r.root, "checkup-period.json"), json.dumps({"start": seen, "boot": "boot-a", "lastSeen": seen}))
+    r.start(duration=5); r.wait(); p = []
+    ck = read_rig_json(r, "checkup-period.json") or {}
+    nr = (ck.get("seconds") or {}).get("notRunning") or 0
+    expect(1700 < nr < 1900, f"30 min the service wasn't running on this boot is counted ({nr:.0f} s)", p)
+    return p
+
+def t_checkup_first_run_counts_no_gap():
+    r = Rig("checkup_fresh"); set_boot(r, "boot-a")          # first run after the update: no period file yet
+    r.start(duration=5); r.wait(); p = []
+    ck = read_rig_json(r, "checkup-period.json") or {}
+    nr = (ck.get("seconds") or {}).get("notRunning")
+    expect(nr == 0, f"the PC's uptime before the update isn't counted as 'not running' ({nr})", p)
     return p
 
 

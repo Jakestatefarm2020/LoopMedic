@@ -1,16 +1,34 @@
-LoopMedic by Jacob Stiltner, (c) 2026.
+LoopMedic by Jake, (c) 2026.
 
-LoopMedic bundles, unmodified, the library files from the official
-LibreHardwareMonitor v0.9.6 release (LibreHardwareMonitor.zip):
+LoopMedic bundles the following open-source files, unmodified. The full
+license texts are in the licenses\ folder.
 
-  LibreHardwareMonitorLib.dll and its dependencies (lhm\ folder)
-  License: Mozilla Public License 2.0
-  Source code: https://github.com/LibreHardwareMonitor/LibreHardwareMonitor
-  Release:     https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/tag/v0.9.6
+lhm\ - library files from the official LibreHardwareMonitor v0.9.6 release
+(LibreHardwareMonitor.zip). LoopMedic uses the library only, so the files
+that release needs for its own window app are left out.
 
-The other DLLs in lhm\ (HidSharp, BlackSharp.Core, DiskInfoToolkit,
-RAMSPDToolkit-NDD, Microsoft.Bcl.*, System.*) ship with that release
-under their own open-source licenses; see the release above.
+  LibreHardwareMonitorLib.dll
+    License: Mozilla Public License 2.0 (licenses\MPL-2.0.txt)
+    Source:  https://github.com/LibreHardwareMonitor/LibreHardwareMonitor
+    Release: https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/tag/v0.9.6
+
+  BlackSharp.Core.dll 1.0.7, DiskInfoToolkit.dll 1.1.2, RAMSPDToolkit-NDD.dll 1.4.2
+    by Florian K. (Blacktempel)
+    License: Mozilla Public License 2.0 (licenses\MPL-2.0.txt)
+    Source:  https://github.com/Blacktempel/BlackSharp
+             https://github.com/Blacktempel/DiskInfoToolkit
+             https://github.com/Blacktempel/RAMSPDToolkit
+
+  HidSharp.dll 2.6.4
+    Copyright 2010-2025 James F. Bellinger
+    License: Apache License 2.0 (licenses\Apache-2.0-HidSharp.txt)
+    Source:  https://software.seekye.com/hidsharp
+
+  Microsoft.Bcl.AsyncInterfaces.dll, Microsoft.Bcl.HashCode.dll and the
+  System.*.dll files
+    Copyright (c) .NET Foundation and Contributors
+    License: MIT (licenses\MIT-dotnet.txt)
+    Source:  https://github.com/dotnet/runtime
 
 pawnio\PawnIO_setup.exe - the official, unmodified PawnIO 2.2.0 installer
   by namazso (https://pawnio.eu), signed by namazso.eu.

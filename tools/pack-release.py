@@ -50,7 +50,11 @@ WIN_FILES = {  # release path: path in windows/
     "Update-LoopMedic.ps1": "package/Update-LoopMedic.ps1",
     "src/LoopMedic.cs": "src/LoopMedic.cs", "tray/LoopMedicTray.cs": "tray/LoopMedicTray.cs",
     "LICENSE.md": LICENSE, "CHANGELOG.md": "CHANGELOG.md",
+    "licenses/MPL-2.0.txt": "package/licenses/MPL-2.0.txt", "licenses/Apache-2.0-HidSharp.txt": "package/licenses/Apache-2.0-HidSharp.txt",
+    "licenses/MIT-dotnet.txt": "package/licenses/MIT-dotnet.txt",
 }
+# LibreHardwareMonitor's own window app needs these; LoopMedic only uses the library, so they don't ship
+LHM_SKIP = {"aga.controls.dll", "oxyplot.dll", "oxyplot.windowsforms.dll", "microsoft.win32.taskscheduler.dll"}
 if os.path.exists(os.path.join(WIN, "tray", "LoopMedic.ico")):
     WIN_FILES["tray/LoopMedic.ico"] = "tray/LoopMedic.ico"
 wdst = os.path.join(OUT, "LoopMedic")
@@ -66,7 +70,7 @@ for rel, src in WIN_FILES.items():
 shutil.copytree(PAWNIO, os.path.join(wdst, "pawnio"))
 os.makedirs(os.path.join(wdst, "lhm"))
 for f in os.listdir(LHM):
-    if f.lower().endswith(".dll"):
+    if f.lower().endswith(".dll") and f.lower() not in LHM_SKIP:
         shutil.copy2(os.path.join(LHM, f), os.path.join(wdst, "lhm", f))
 wzip = os.path.join(OUT, "LoopMedic.zip")
 if os.path.exists(wzip):

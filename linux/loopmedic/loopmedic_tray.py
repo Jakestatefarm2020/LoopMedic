@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-LoopMedic tray icon for Linux (made for KDE Plasma) - by Jacob Stiltner, (c) 2026
+LoopMedic tray icon for Linux (made for KDE Plasma) - by Jake, (c) 2026
 
 Shows the shield icon, a live panel (pump, CPU, every fan) and the trip pop-up
 with a countdown. It only READS /run/loopmedic/status.json and drops small
@@ -17,6 +17,7 @@ Options (mostly for testing):
 import argparse
 import base64
 import getpass
+import glob
 import grp
 import hashlib
 import json
@@ -246,6 +247,8 @@ class Status:
         self.degraded = []
         self.pump_rpm = self.cpu_temp = self.pump_min = self.cpu_max = self.pump_stopped = None
         self.last_off_at = self.last_off_reason = None
+        self.shutdown_kind = self.shutdown_at = self.shutdown_text = None   # power-off log: how the last boot ended (a day)
+        self.checkup_title, self.checkup_good, self.checkup_at, self.checkup_lines = None, False, None, []
         self.selftest_at, self.selftest_ok = None, None
         self.day_max_temp = self.day_min_pump = None
         self.paused_until = self.trip_deadline = None
@@ -286,6 +289,13 @@ class Status:
         lo = d.get("lastPowerOff")
         if isinstance(lo, dict):
             st.last_off_at, st.last_off_reason = parse_when(lo.get("at")), str(lo.get("reason") or "")
+        ls = d.get("lastShutdown")
+        if isinstance(ls, dict):
+            st.shutdown_kind, st.shutdown_at, st.shutdown_text = ls.get("kind"), ls.get("at"), ls.get("verdictText")
+        ck = d.get("checkup")
+        if isinstance(ck, dict):
+            st.checkup_title, st.checkup_good, st.checkup_at = ck.get("title"), ck.get("good") is True, parse_when(ck.get("at"))
+            st.checkup_lines = [str(x) for x in (ck.get("lines") if isinstance(ck.get("lines"), list) else []) if x]
         sti = d.get("selfTest")
         if isinstance(sti, dict):
             st.selftest_at, st.selftest_ok = parse_when(sti.get("at")), bool(sti.get("ok"))
@@ -491,6 +501,9 @@ class Panel(QWidget, Clickable):
                         max(50, (st.pump_rpm or 0) * 0.10), fBig, fMid, fSmall)
         y = self.draw_metric(g, y, pad, W, "CPU", f"{st.cpu_temp:.1f}" if st.cpu_temp is not None else "—", "°C",
                         self.cpu_color(st), self.app.cpu_hist, 1, fBig, fMid, fSmall)
+        gpu = self.app.gpu.last if self.app.show_gpu else None
+        if gpu:
+            y = self.draw_gpu(g, y, pad, W, gpu, fSmall)
 
         g.setFont(fSmall)
         g.setPen(T.Dim)
@@ -518,13 +531,25 @@ class Panel(QWidget, Clickable):
             g.setPen(T.Dim if st.selftest_ok else T.WarnText)
             g.drawText(QPointF(pad, y + asc), f"Self-test: {'OK' if st.selftest_ok else 'FAILED'} ({st.selftest_at:%d %b %Y})")
             y += 18
-        if st.last_off_at:
+        if st.checkup_at and st.checkup_lines and (datetime.now() - st.checkup_at).total_seconds() <= 7 * 86400:
+            ck = f"{st.checkup_title or 'Checkup'}: {'all good' if st.checkup_good else 'needs a look'}"
+            g.setPen(T.Dim if st.checkup_good else T.WarnText)
+            g.drawText(QPointF(pad, y + asc), ck)
+            self.link(g, "View", pad + text_w(fSmall, ck) + 6, y, fSmall, self.app.show_checkup)
+            y += 18
+        unexpected_at = parse_when(st.shutdown_at) if st.shutdown_kind == "unexpected" else None
+        if st.last_off_at or unexpected_at:
             g.setPen(T.WarnText)
             box = QRectF(pad, y, W - pad * 2, 200)
-            txt = f"⚡ LoopMedic powered off this PC on {st.last_off_at:%d %b at %H:%M}: {st.last_off_reason}"
+            txt = (f"⚡ LoopMedic powered off this PC on {st.last_off_at:%d %b at %H:%M}: {st.last_off_reason}" if st.last_off_at
+                   else f"⚡ This PC powered off unexpectedly ({unexpected_at:%d %b at %H:%M}).")
             br = g.boundingRect(box, Qt.TextWordWrap, txt)
             g.drawText(box, Qt.TextWordWrap, txt)
             y += br.height() + 2
+            if self.app.has_flight:
+                self.link(g, "View log", pad, y, fSmall, self.app.show_flight_log)
+                y += 18
+            g.setFont(fSmall)
             g.setPen(T.Dim)
         y += 4
         if st.state == "PAUSED" and st.paused_until:
@@ -648,6 +673,49 @@ class Panel(QWidget, Clickable):
         sparkline(g, QRectF(card.x() + card.width() * 0.5, card.y() + 12, card.width() * 0.5 - 12, card.height() - 24), hist, c, floor)
         return y + card.height() + 8
 
+    def link(self, g, text, x, y, f, cb):
+        """A text link (theme link colour, underlined on hover)."""
+        key = "#link:" + text
+        self.buttons.append((QRectF(x, y, text_w(f, text), text_h(f)), key, cb))
+        lf = QFont(f)
+        lf.setUnderline(self.hover == key)
+        g.setFont(lf)
+        g.setPen(T.Link)
+        g.drawText(QPointF(x, y + QFontMetricsF(f).ascent()), text)
+        g.setFont(f)
+
+    def draw_gpu(self, g, y, pad, W, r, fSmall):
+        """Graphics card, view only: one short card under the CPU (theme's other-fans colour, never a status colour)."""
+        card = QRectF(pad, y, W - pad * 2, 45)
+        g.fillPath(rounded(card, 8), T.Card)
+        x = card.x() + 12
+        spark = QRectF(card.right() - 12 - 64, card.y() + 10.5, 64, 24)
+        asc = QFontMetricsF(fSmall).ascent()
+        g.setFont(fSmall)
+        g.setPen(T.Dim)
+        g.drawText(QPointF(x, card.y() + 7 + asc), "GPU")
+        fVal = font(15, True)
+        core = f"{r['core']:.0f} °C"
+        g.setFont(fVal)
+        g.setPen(T.Accent2)
+        g.drawText(QPointF(x + 30, card.y() + 3 + QFontMetricsF(fVal).ascent()), core)
+        parts = []
+        if r.get("hot") is not None:
+            parts.append(f"Hot {r['hot']:.0f}°")
+        if r.get("fan") is not None:
+            parts.append("fan off" if r["fan"] <= 0 and r["core"] < 60 else f"{r['fan']:,.0f} rpm")
+        dx = x + 30 + text_w(fVal, core) + 6
+        g.setFont(fSmall)
+        g.setPen(T.Dim)
+        g.drawText(QPointF(dx, card.y() + 7 + asc), QFontMetricsF(fSmall).elidedText("  ·  ".join(parts), Qt.ElideRight, max(0.0, spark.x() - dx - 6)))
+        if r.get("model"):
+            fModel = font(9.5)
+            g.setFont(fModel)
+            g.drawText(QPointF(x, card.y() + 27 + QFontMetricsF(fModel).ascent()),
+                       QFontMetricsF(fModel).elidedText(r["model"], Qt.ElideRight, spark.x() - x - 6))
+        sparkline(g, spark, self.app.gpu_hist, T.Accent2, 1)
+        return y + card.height() + 8
+
     def button(self, g, r, text, cb, f, accent):
         self.buttons.append((r, text, cb))
         hot = self.hover == text
@@ -655,6 +723,456 @@ class Panel(QWidget, Clickable):
         g.setFont(f)
         g.setPen(T.on(T.Accent) if accent else T.Text)
         g.drawText(r, Qt.AlignCenter, text)
+
+
+# ------------------------------------------------------------------ graphics card (view only)
+# The tray reads the graphics card - never the protection service - and only while the panel is open, every 2 s on a
+# background thread. AMD / Intel / nouveau: the kernel's hwmon files (readable by any user). NVIDIA's own driver
+# has none, so libnvidia-ml (NVML) is used when it's installed. Read-only: nothing here can change a fan or a clock.
+# A graphics card that's runtime-suspended (laptops) is not woken up.
+GPU_FILE = os.path.join(os.path.expanduser("~"), ".config", "loopmedic", "gpu.txt")   # per user
+
+
+def gpu_short_name(n):
+    """'AMD Radeon RX 7800 XT' -> 'RX 7800 XT', 'NVIDIA GeForce RTX 4070' -> 'RTX 4070'"""
+    import re
+    n = re.sub(r"\((R|TM)\)", "", n or "", flags=re.I)
+    n = re.sub(r"\[|\]", " ", n)
+    n = re.sub(r"\b(AMD|ATI|NVIDIA|Intel|Corporation|Radeon|GeForce|Advanced Micro Devices, Inc\.)\b", "", n, flags=re.I)
+    n = re.sub(r"\bGraphics\s*$", "", n, flags=re.I)
+    return re.sub(r"\s+", " ", n).strip(" ,/")
+
+
+def gpu_show_setting(sysfs="/sys"):
+    """On by default on desktops; off on laptops (reading a sleeping graphics card wakes it up)."""
+    try:
+        with open(GPU_FILE, encoding="utf-8") as f:
+            return f.read().strip() != "off"
+    except OSError:
+        pass
+    return not glob.glob(os.path.join(sysfs, "class", "power_supply", "BAT*"))
+
+
+def gpu_save_setting(on):
+    try:
+        os.makedirs(os.path.dirname(GPU_FILE), exist_ok=True)
+        with open(GPU_FILE, "w", encoding="utf-8") as f:
+            f.write("on" if on else "off")
+    except OSError:
+        pass
+
+
+class GpuReader:
+    def __init__(self, sysfs="/sys"):
+        self.sysfs = sysfs
+        self.last = None       # {"model", "core", "hot", "fan"} or None
+        self.busy = False
+        self.dev = None        # chosen /sys/class/drm/cardN/device
+        self.model = ""
+        self.nvml = None
+        self.picked = False
+
+    def read_soon(self):
+        if self.busy:
+            return
+        self.busy = True
+
+        def work():
+            try:
+                self.last = self._read()
+            except Exception:  # noqa: BLE001 - a graphics card problem just hides the row
+                self.last = None
+            finally:
+                self.busy = False
+        threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def _txt(p):
+        try:
+            with open(p, encoding="utf-8") as f:
+                return f.read().strip()
+        except OSError:
+            return None
+
+    def _num(self, p):
+        v = self._txt(p)
+        try:
+            return float(v) if v is not None else None
+        except ValueError:
+            return None
+
+    def _pci_name(self, dev):
+        n = self._txt(os.path.join(dev, "product_name"))
+        if n:
+            return n
+        ven = (self._txt(os.path.join(dev, "vendor")) or "")[2:].lower()      # "0x1002" -> "1002"
+        did = (self._txt(os.path.join(dev, "device")) or "")[2:].lower()
+        for ids in ("/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids", "/usr/share/pci.ids"):
+            try:
+                with open(ids, encoding="utf-8", errors="replace") as f:
+                    in_ven = False
+                    for line in f:
+                        if not line.startswith("\t"):
+                            in_ven = line[:4].lower() == ven
+                        elif in_ven and not line.startswith("\t\t") and line[1:5].lower() == did:
+                            name = line[5:].strip()
+                            return name.split("[", 1)[1].rstrip("]") if "[" in name else name
+            except OSError:
+                continue
+        return ""
+
+    def _pick(self):
+        """One discrete card: NVIDIA, then AMD, then Intel Arc. Built-in graphics are skipped. Between two of the
+        same make, the one with a fan wins, then the one with more memory (an APU can be given 4 GB+ of RAM)."""
+        self.picked = True
+        best = (0, False, 0)
+        for card in sorted(glob.glob(os.path.join(self.sysfs, "class", "drm", "card[0-9]*"))):
+            if "-" in os.path.basename(card):
+                continue
+            dev = os.path.join(card, "device")
+            ven = (self._txt(os.path.join(dev, "vendor")) or "").lower()
+            mons = glob.glob(os.path.join(dev, "hwmon", "hwmon*"))
+            has_fan = any(os.path.exists(os.path.join(m, "fan1_input")) for m in mons)
+            vram = self._num(os.path.join(dev, "mem_info_vram_total")) or 0
+            score = 0
+            if ven == "0x10de":
+                score = 3
+            elif ven == "0x1002" and (has_fan or vram >= 4 * 1024 ** 3):
+                score = 2
+            elif ven == "0x8086" and has_fan:
+                score = 1
+            key = (score, has_fan, vram)
+            if score and key > best:
+                best, self.dev = key, dev
+        if self.dev:
+            self.model = gpu_short_name(self._pci_name(self.dev))
+        if not self.dev or (self._txt(os.path.join(self.dev, "vendor")) or "").lower() == "0x10de" and \
+                not glob.glob(os.path.join(self.dev, "hwmon", "hwmon*", "temp1_input")):
+            self._open_nvml()
+
+    def _open_nvml(self):
+        try:
+            import ctypes
+            lib = ctypes.CDLL("libnvidia-ml.so.1")
+            if lib.nvmlInit_v2() != 0:
+                return
+            h = ctypes.c_void_p()
+            if lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(h)) != 0:
+                return
+            buf = ctypes.create_string_buffer(96)
+            if lib.nvmlDeviceGetName(h, buf, 96) == 0:
+                self.model = gpu_short_name(buf.value.decode(errors="replace"))
+            self.nvml = (lib, h)
+        except (OSError, AttributeError):
+            self.nvml = None
+
+    def _read(self):
+        if not self.picked:
+            self._pick()
+        if self.nvml:
+            import ctypes
+            lib, h = self.nvml
+            t = ctypes.c_uint()
+            if lib.nvmlDeviceGetTemperature(h, 0, ctypes.byref(t)) != 0:
+                return None
+            fan = None
+
+            class FanInfo(ctypes.Structure):
+                _fields_ = [("version", ctypes.c_uint), ("fan", ctypes.c_uint), ("speed", ctypes.c_uint)]
+            fi = FanInfo(ctypes.sizeof(FanInfo) | (1 << 24), 0, 0)
+            try:
+                if lib.nvmlDeviceGetFanSpeedRPM(h, ctypes.byref(fi)) == 0:
+                    fan = float(fi.speed)
+            except AttributeError:   # older driver: no rpm reading
+                pass
+            return {"model": self.model, "core": float(t.value), "hot": None, "fan": fan}
+        if not self.dev:
+            return None
+        if self._txt(os.path.join(self.dev, "power", "runtime_status")) == "suspended":
+            return None      # asleep: never wake it just to show a number
+        for m in glob.glob(os.path.join(self.dev, "hwmon", "hwmon*")):
+            temps = {}
+            for p in glob.glob(os.path.join(m, "temp*_input")):
+                v = self._num(p)
+                if v is not None:
+                    label = (self._txt(p.replace("_input", "_label")) or "").lower()
+                    temps[label or os.path.basename(p)] = v / 1000
+            if not temps:
+                continue
+            core = temps.get("edge", temps.get("gpu", next(iter(temps.values()))))
+            hot = temps.get("junction")
+            fan = self._num(os.path.join(m, "fan1_input"))
+            return {"model": self.model, "core": core, "hot": hot, "fan": fan}
+        return None
+
+
+# ------------------------------------------------------------------ power-off log window ("View log")
+def load_flight(data_dir):
+    """flight-previous.json (written by the service at the first start after a power-off), or None if missing,
+    too big (64 KB), damaged or another format."""
+    p = os.path.join(data_dir, "flight-previous.json")
+    try:
+        if os.path.getsize(p) > 64 * 1024:
+            return None
+        with open(p, encoding="utf-8-sig") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(d, dict) or d.get("v") != 1 or not isinstance(d.get("shutdown"), dict):
+        return None
+    ok = (lambda x: isinstance(x, (int, float)) and not isinstance(x, bool))  # noqa: E731
+    rows = []
+    samples = d.get("samples")
+    for row in samples if isinstance(samples, list) else []:
+        if isinstance(row, list) and len(row) == 4 and ok(row[0]) and all(x is None or ok(x) for x in row[1:]):
+            rows.append([None if x is None else float(x) for x in row])
+    d["samples"] = rows
+    if not isinstance(d.get("logTail"), list):
+        d["logTail"] = []
+    if not isinstance(d.get("trip"), dict):
+        d["trip"] = None
+    for k in ("pumpMin", "pumpStopped", "cpuMax"):
+        if not ok(d.get(k)):
+            d[k] = None
+    return d
+
+
+class InfoWindow(QWidget, Clickable):
+    def __init__(self, title, w):
+        QWidget.__init__(self, None, Qt.Window)
+        Clickable.__init__(self)
+        self.setWindowTitle(title)
+        self.setMouseTracking(True)
+        self.resize(w, 300)
+        self.need = 300
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            self.close()
+
+    def mouseMoveEvent(self, e):
+        t, _ = self.hit(e.position())
+        if t != self.hover:
+            self.hover = t
+            self.setCursor(Qt.PointingHandCursor if t else Qt.ArrowCursor)
+            self.update()
+
+    def mousePressEvent(self, e):
+        _, cb = self.hit(e.position())
+        if cb:
+            cb()
+
+    def button(self, g, r, text, cb, f):
+        self.buttons.append((r, text, cb))
+        g.fillPath(rounded(r, 6), T.Hot if self.hover == text else T.Card)
+        g.setFont(f)
+        g.setPen(T.Text)
+        g.drawText(r, Qt.AlignCenter, text)
+
+    @staticmethod
+    def wrapped(g, text, f, c, x, y, w):
+        g.setFont(f)
+        g.setPen(c)
+        box = QRectF(x, y, w, 400)
+        br = g.boundingRect(box, Qt.TextWordWrap, text)
+        g.drawText(box, Qt.TextWordWrap, text)
+        return br.height()
+
+    def fit(self, y):
+        need = int(y + 0.999)
+        if abs(need - self.height()) > 2:
+            self.need = need
+            self.resize(self.width(), need)
+
+
+class FlightLogWindow(InfoWindow):
+    def __init__(self, d, open_log):
+        super().__init__("LoopMedic - power-off log", 600)
+        self.d, self.open_log = d, open_log
+        trip = d.get("trip") if isinstance(d.get("trip"), dict) else {}
+        self.trip_t = trip.get("t") if isinstance(trip.get("t"), (int, float)) else None
+
+    def paintEvent(self, e):
+        g = QPainter(self)
+        g.setRenderHint(QPainter.Antialiasing)
+        g.setRenderHint(QPainter.TextAntialiasing)
+        self.buttons = []
+        d, sh = self.d, self.d["shutdown"]
+        W, pad, y = float(self.width()), 18.0, 14.0
+        w = W - pad * 2
+        g.fillRect(QRectF(0, 0, W, self.height()), T.Bg)
+        fHead, fSmall, fTiny = font(16, True), font(12), font(10.5)
+        fMono = QFont("monospace")
+        fMono.setStyleHint(QFont.Monospace)
+        fMono.setPixelSize(11)
+        kind = sh.get("kind")
+        y += self.wrapped(g, "LoopMedic powered this PC off" if kind == "loopmedic" else "This PC powered off unexpectedly", fHead, T.WarnText, pad, y, w) + 2
+        when = parse_when(sh.get("at"))
+        y += self.wrapped(g, f"{when:%a %d %b, %H:%M}" if when else "", fSmall, T.Dim, pad, y, w) + 6
+        if kind == "loopmedic":
+            y += self.wrapped(g, f"Why: {sh.get('reason')}.", fSmall, T.Text, pad, y, w) + 4
+        else:
+            if sh.get("kindLine"):
+                y += self.wrapped(g, str(sh["kindLine"]), fSmall, T.Text, pad, y, w) + 4
+            y += self.wrapped(g, str(sh.get("verdictText") or ""), fSmall, T.Text, pad, y, w) + 4
+        y += 6
+        what = str(d.get("pumpLabel") or "pump")
+        watched = d.get("pumpWatched") is True
+        cpu_max = float(d.get("cpuMax") or 0)
+        rows = d["samples"]
+        if len(rows) < 2:
+            y += self.wrapped(g, "No readings were saved before the power-off.", fSmall, T.Dim, pad, y, w) + 8
+        else:
+            if watched:
+                y = self.graph(g, y, pad, w, f"{what[:1].upper() + what[1:]} (rpm)", 1, d.get("pumpStopped"), d.get("pumpMin"), T.Accent, fTiny, True)
+            y = self.graph(g, y, pad, w, "CPU (°C)", 2, cpu_max or None, None, T.CpuAccent, fTiny, False)
+            y += self.wrapped(g, self.key_numbers(what, watched, cpu_max), fSmall, T.Text, pad, y, w) + 8
+        tail = [str(x) for x in (d.get("logTail") or [])]
+        if tail:
+            g.setFont(fTiny)
+            g.setPen(T.Dim)
+            g.drawText(QPointF(pad, y + QFontMetricsF(fTiny).ascent()), "LAST LOG LINES")
+            y += 18
+            lh = QFontMetricsF(fMono).height() + 1
+            card = QRectF(pad, y, w, len(tail) * lh + 12)
+            g.fillPath(rounded(card, 6), T.Card)
+            g.setFont(fMono)
+            fm = QFontMetricsF(fMono)
+            for i, line in enumerate(tail):
+                g.drawText(QPointF(card.x() + 8, card.y() + 6 + i * lh + fm.ascent()), fm.elidedText(line, Qt.ElideRight, card.width() - 16))
+            y += card.height() + 10
+        bw, bh = 120, 30
+        self.button(g, QRectF(W - pad - bw, y, bw, bh), "Close", self.close, fSmall)
+        self.button(g, QRectF(W - pad - bw * 2 - 8, y, bw, bh), "Open full log", self.open_log, fSmall)
+        y += bh + 14
+        g.end()
+        self.fit(y)
+
+    def key_numbers(self, what, watched, cpu_max):
+        rows = self.d["samples"]
+        bits = []
+        rpms = [r[1] for r in rows if r[1] is not None]
+        temps = [r[2] for r in rows if r[2] is not None]
+        if watched and rpms:
+            bits.append(f"lowest {what} {min(rpms):,.0f} rpm")
+        if temps:
+            bits.append(f"hottest CPU {max(temps):.0f} °C")
+        if rows[-1][3] is not None:
+            bits.append(f"CPU load at the end {rows[-1][3]:.0f}%")
+        pmin, end, since = float(self.d.get("pumpMin") or 0), rows[-1][0], None
+        for r in reversed(rows):   # when it went wrong: the start of the last unbroken run of warning signs
+            bad = (watched and r[1] is not None and r[1] < pmin) or (cpu_max and r[2] is not None and r[2] >= cpu_max - 10)
+            if not bad:
+                break
+            since = r[0]
+        ago = (lambda s: f"{s:.0f} s" if s < 90 else f"{s / 60:.1f} min")
+        tail = f"Trouble started {ago(end - since)} before the end." if since is not None else "No warning signs in these readings."
+        if bits:
+            bits[0] = bits[0][:1].upper() + bits[0][1:]
+        return " · ".join(bits) + ". " + tail
+
+    def graph(self, g, y, pad, w, label, col, red, amber, c, f, is_rpm):
+        """The last ~5 minutes, time = seconds before the last reading; dashed lines = trip (red) and warning (amber);
+        a dotted mark where the trip happened; gaps (sleep) are left open."""
+        rows = self.d["samples"]
+        card = QRectF(pad, y, w, 120)
+        g.fillPath(rounded(card, 8), T.Card)
+        g.setFont(f)
+        g.setPen(T.Dim)
+        asc = QFontMetricsF(f).ascent()
+        g.drawText(QPointF(card.x() + 10, card.y() + 6 + asc), label)
+        plot = QRectF(card.x() + 46, card.y() + 24, card.width() - 58, card.height() - 44)
+        end = rows[-1][0]
+        span = max(60.0, min(300.0, end - rows[0][0]))
+        vals = [r[col] for r in rows if r[col] is not None]
+        if not vals:
+            g.drawText(QPointF(plot.x(), plot.y() + asc), "no readings")
+            return y + card.height() + 8
+        lo, hi = min(vals), max(vals)
+        for v in (red, amber):
+            if isinstance(v, (int, float)):
+                lo, hi = min(lo, v), max(hi, v)
+        padv = max((hi - lo) * 0.1, 50 if is_rpm else 2)
+        lo, hi = max(0.0, lo - padv), hi + padv
+        X = (lambda t: plot.x() + (t - (end - span)) / span * plot.width())
+        Y = (lambda v: plot.bottom() - (v - lo) / (hi - lo) * plot.height())
+        g.setPen(QPen(T.Line, 1))
+        g.drawLine(QPointF(plot.x(), plot.bottom()), QPointF(plot.right(), plot.bottom()))
+        g.setPen(T.Dim)
+        fmt = (lambda v: f"{v:,.0f}") if is_rpm else (lambda v: f"{v:.0f}")
+        g.drawText(QPointF(card.x() + 6, plot.y() + asc / 2), fmt(hi))
+        g.drawText(QPointF(card.x() + 6, plot.bottom() + asc / 2), fmt(lo))
+        m = 0
+        while m * 60 <= span:
+            tl = "0" if m == 0 else f"-{m} min"
+            tw = text_w(f, tl)
+            tx = max(plot.x() - tw / 2, min(X(end - m * 60) - tw / 2, plot.right() - tw))
+            g.drawText(QPointF(tx, plot.bottom() + 2 + asc), tl)
+            m += 1
+        for v, lc in ((amber, T.Amber), (red, T.Red)):
+            if isinstance(v, (int, float)) and lo <= v <= hi:
+                pen = QPen(lc, 1.2)
+                pen.setStyle(Qt.DashLine)
+                g.setPen(pen)
+                g.drawLine(QPointF(plot.x(), Y(v)), QPointF(plot.right(), Y(v)))
+        if self.trip_t is not None and end - span <= self.trip_t <= end + 1:
+            pen = QPen(T.Text, 1)
+            pen.setStyle(Qt.DotLine)
+            g.setPen(pen)
+            g.drawLine(QPointF(X(self.trip_t), plot.y()), QPointF(X(self.trip_t), plot.bottom()))
+        pen = QPen(c, 1.8)
+        pen.setJoinStyle(Qt.RoundJoin)
+        g.setPen(pen)
+        run, prev_t = [], None
+        for r in rows:
+            t = r[0]
+            if t < end - span:
+                continue
+            if r[col] is None or (prev_t is not None and t - prev_t > 10):
+                if len(run) > 1:
+                    g.drawPolyline(run)
+                run = []
+            if r[col] is not None:
+                run.append(QPointF(X(t), Y(r[col])))
+            prev_t = t
+        if len(run) > 1:
+            g.drawPolyline(run)
+        return y + card.height() + 8
+
+
+class CheckupWindow(InfoWindow):
+    def __init__(self, st):
+        super().__init__("LoopMedic - " + (st.checkup_title or "checkup"), 520)
+        self.st = st
+
+    def paintEvent(self, e):
+        g = QPainter(self)
+        g.setRenderHint(QPainter.Antialiasing)
+        g.setRenderHint(QPainter.TextAntialiasing)
+        self.buttons = []
+        st = self.st
+        W, pad, y = float(self.width()), 18.0, 14.0
+        g.fillRect(QRectF(0, 0, W, self.height()), T.Bg)
+        fHead, fSmall = font(16, True), font(12)
+        y += self.wrapped(g, st.checkup_title or "Checkup", fHead, T.Text, pad, y, W - pad * 2) + 6
+        g.setFont(fSmall)
+        asc = QFontMetricsF(fSmall).ascent()
+        g.setPen(T.Green if st.checkup_good else T.WarnText)
+        g.drawText(QPointF(pad, y + asc), "All good" if st.checkup_good else "Needs a look")
+        if st.checkup_at:
+            made = f"made {st.checkup_at:%d %b}"
+            g.setPen(T.Dim)
+            g.drawText(QPointF(W - pad - text_w(fSmall, made), y + asc), made)
+        y += 26
+        for line in st.checkup_lines:
+            g.setPen(T.Dim)
+            g.drawText(QPointF(pad, y + asc), "•")
+            y += self.wrapped(g, line, fSmall, T.Text, pad + 14, y, W - pad * 2 - 14) + 6
+        y += 6
+        self.button(g, QRectF(W - pad - 120, y, 120, 30), "Close", self.close, fSmall)
+        y += 44
+        g.end()
+        self.fit(y)
 
 
 # ------------------------------------------------------------------ trip pop-up
@@ -778,7 +1296,14 @@ class TrayApp:
     def __init__(self, a):
         self.a = a
         self.current = Status.load(a.status)
-        self.pump_hist, self.cpu_hist = [], []
+        self.pump_hist, self.cpu_hist, self.gpu_hist = [], [], []
+        self.gpu = GpuReader(a.sysfs)
+        self.show_gpu = gpu_show_setting(a.sysfs)
+        self.last_gpu_read = datetime.min
+        self.has_flight, self.flight_key = False, None
+        self.windows = []               # open View log / checkup windows (kept so Qt doesn't drop them)
+        self.state_dir = os.path.join(os.path.expanduser("~"), ".local", "state", "loopmedic")
+        self.shown_once = set()
         self.icons = {}
         self.icon_state = None
         self.panel = None
@@ -818,7 +1343,15 @@ class TrayApp:
         self.act_mail = QAction("Send a test email")
         self.act_mail.triggered.connect(self.mail_test)
         self.act_mail.setVisible(False)
-        for x in (self.act_open, self.act_pause, self.act_test, self.act_log):
+        self.act_flight = QAction("Last power-off log")
+        self.act_flight.triggered.connect(self.show_flight_log)
+        self.act_checkup = QAction("Last checkup")
+        self.act_checkup.triggered.connect(self.show_checkup)
+        self.act_gpu = QAction("Show graphics card")
+        self.act_gpu.setCheckable(True)
+        self.act_gpu.setChecked(self.show_gpu)
+        self.act_gpu.triggered.connect(self.toggle_gpu)
+        for x in (self.act_open, self.act_pause, self.act_test, self.act_log, self.act_flight, self.act_checkup):
             menu.addAction(x)
         themes = menu.addMenu("Themes")
         self.theme_group = QActionGroup(themes)
@@ -828,6 +1361,7 @@ class TrayApp:
             act.setChecked(name == T.name)
             act.triggered.connect(lambda _=False, n=name: self.set_theme(n))
             themes.addAction(act)
+        menu.addAction(self.act_gpu)
         menu.addAction(self.act_relearn)
         menu.addAction(self.act_mail)
         menu.addSeparator()
@@ -958,6 +1492,20 @@ class TrayApp:
         self.act_relearn.setVisible(st.early_on)   # only with the (experimental) early warning on
         self.act_mail.setVisible(st.mail_on)   # only once email alerts are set up (mail.json)
         self.notify_health()
+        self.notify_shutdown()
+        self.notify_checkup()
+        fk = (st.shutdown_at, st.last_off_at)
+        if fk != self.flight_key:
+            self.flight_key = fk
+            self.has_flight = load_flight(self.a.data) is not None
+        self.act_flight.setVisible(os.path.exists(os.path.join(self.a.data, "flight-previous.json")))
+        self.act_checkup.setVisible(bool(st.checkup_lines))
+        # graphics card: read only while the panel is open, every 2 s, in the background
+        if self.panel and self.panel.isVisible() and self.show_gpu and (datetime.now() - self.last_gpu_read).total_seconds() >= 2:
+            self.last_gpu_read = datetime.now()
+            if self.gpu.last:
+                self.push(self.gpu_hist, self.gpu.last["core"])
+            self.gpu.read_soon()
 
         tripping = st.state in ("TRIPPED", "TEST") and st.trip_deadline is not None
         if tripping and st.trip_deadline != self.popup_deadline:
@@ -967,6 +1515,76 @@ class TrayApp:
             self.popup.close()   # cancelled elsewhere (or test over)
         if self.panel and self.panel.isVisible():
             self.panel.update()
+
+    def toggle_gpu(self):
+        self.show_gpu = not self.show_gpu
+        self.act_gpu.setChecked(self.show_gpu)
+        gpu_save_setting(self.show_gpu)
+        self.gpu_hist.clear()
+        if self.panel:
+            self.panel.update()
+
+    def _keep(self, w):
+        self.windows = [x for x in self.windows if x.isVisible()] + [w]
+        w.resize(w.width(), w.need)
+        w.show()
+        w.raise_()
+        w.activateWindow()
+
+    def show_flight_log(self):
+        d = load_flight(self.a.data)
+        if d is None:
+            QMessageBox.information(None, "LoopMedic", "The last power-off log can't be read (it's missing, damaged, "
+                                    "or from a different LoopMedic version).")
+            return
+        self._keep(FlightLogWindow(d, self.open_log))
+
+    def show_checkup(self):
+        if self.current.checkup_lines:
+            self._keep(CheckupWindow(self.current))
+
+    def first_time(self, name, key):
+        """Shown once per thing, remembered per user (and per tray, if the file can't be written)."""
+        if (name, key) in self.shown_once:
+            return False
+        self.shown_once.add((name, key))
+        path = os.path.join(self.state_dir, name)
+        try:
+            with open(path, encoding="utf-8") as f:
+                seen = [x.strip() for x in f if x.strip()]
+        except OSError:
+            seen = []
+        if key in seen:
+            return False
+        try:
+            os.makedirs(self.state_dir, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("\n".join((seen + [key])[-20:]) + "\n")
+        except OSError:
+            pass
+        return True
+
+    def notify_shutdown(self):
+        """An unexpected power-off: one notification (the panel keeps the note for a day, View log keeps the details)."""
+        st = self.current
+        if st.shutdown_kind != "unexpected" or not st.shutdown_at or not self.first_time("seen-shutdown.txt", str(st.shutdown_at)):
+            return
+        t = str(st.shutdown_text or "")
+        self.tray.showMessage("This PC powered off unexpectedly", (t[:217] + "..." if len(t) > 220 else t) +
+                              " Details: LoopMedic panel > View log.", QSystemTrayIcon.Warning, 15000)
+
+    def notify_checkup(self):
+        """Monthly checkup: a notification ONLY when it needs a look (an all-good month just sits in the panel)."""
+        st = self.current
+        if st.checkup_good or not st.checkup_at or not st.checkup_lines or (datetime.now() - st.checkup_at).total_seconds() > 7 * 86400:
+            return
+        if not self.first_time("seen-checkup.txt", st.checkup_at.isoformat()):
+            return
+        bad = [x for x in st.checkup_lines if not x.endswith(": none.") and not x.startswith(("Protected the whole", "Self-test: passed", "Hottest"))
+               and "never below" not in x]
+        t = " ".join(bad or st.checkup_lines)
+        self.tray.showMessage(f"LoopMedic {(st.checkup_title or 'checkup').lower()}: needs a look", t[:217] + "..." if len(t) > 220 else t,
+                              QSystemTrayIcon.Warning, 15000)
 
     @staticmethod
     def push(lst, v):
@@ -1201,8 +1819,8 @@ class TrayApp:
 def render(widget, path):
     widget.resize(widget.width(), widget.height())
     widget.grab()                      # first pass measures the height
-    if isinstance(widget, Panel):
-        widget.resize(Panel.W, widget.need)
+    if isinstance(widget, (Panel, InfoWindow)):
+        widget.resize(widget.width(), widget.need)
     widget.grab().save(path)
 
 
@@ -1211,12 +1829,18 @@ def main():
     ap.add_argument("--status", default=os.environ.get("LOOPMEDIC_STATUS", "/run/loopmedic/status.json"))
     ap.add_argument("--control", default=os.environ.get("LOOPMEDIC_CONTROL", "/var/lib/loopmedic/control"))
     ap.add_argument("--log", default=os.environ.get("LOOPMEDIC_LOG", "/var/log/loopmedic/loopmedic.log"))
+    ap.add_argument("--data", default=os.environ.get("LOOPMEDIC_DATA"), help="the service's data folder (power-off log)")
+    ap.add_argument("--sysfs", default="/sys", help="(tests) where to read the graphics card from")
     ap.add_argument("--open", action="store_true")
     ap.add_argument("--shot-panel")
     ap.add_argument("--shot-trip")
+    ap.add_argument("--shot-log")
+    ap.add_argument("--shot-checkup")
     ap.add_argument("--history", type=int, default=0, help="(screenshots) seconds of history to sample first")
     ap.add_argument("--theme", help="a theme for this run only (screenshots; not saved)")
     a = ap.parse_args()
+    if not a.data:
+        a.data = os.path.dirname(a.control.rstrip("/")) or "/var/lib/loopmedic"
     if a.theme:
         T.apply(a.theme)
 
@@ -1227,7 +1851,7 @@ def main():
     global FAMILY
     FAMILY = app.font().family()
 
-    if a.shot_panel or a.shot_trip:
+    if a.shot_panel or a.shot_trip or a.shot_log or a.shot_checkup:
         tray = TrayApp(a)
         for _ in range(a.history):     # fake a little history for the sparklines
             st = Status.load(a.status)
@@ -1238,6 +1862,16 @@ def main():
             import time
             time.sleep(1)
         tray.current = Status.load(a.status)
+        if tray.show_gpu:
+            tray.gpu.last = tray.gpu._read()
+            for _ in range(12):
+                if tray.gpu.last:
+                    tray.push(tray.gpu_hist, tray.gpu.last["core"])
+        tray.has_flight = load_flight(a.data) is not None
+        if a.shot_log:
+            render(FlightLogWindow(load_flight(a.data), tray.open_log), a.shot_log)
+        if a.shot_checkup:
+            render(CheckupWindow(tray.current), a.shot_checkup)
         if a.shot_panel:
             p = Panel(tray)
             render(p, a.shot_panel)

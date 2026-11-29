@@ -1,4 +1,4 @@
-# LoopMedic by Jacob Stiltner, (c) 2026
+# LoopMedic by Jake, (c) 2026
 # Shows every motherboard fan + the CPU temperature every 2 s for 90 s. Read-only.
 # Start it with Watch-Pump.bat. Change the pump speed in your cooler app while it
 # runs: the line that moves is your pump.

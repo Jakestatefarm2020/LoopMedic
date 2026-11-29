@@ -33,6 +33,7 @@ if AIR:
     cfg.update({"CoolerType": "air", "PumpMinRpm": 250})
 json.dump(cfg, open(os.path.join(work, "config.json"), "w"))
 fake = os.path.join(work, "fake-sensors.json")
+fake_gpu = os.path.join(work, "fake-gpu.json")   # a made-up graphics card too (never the real one)
 
 
 def push(t):
@@ -46,7 +47,17 @@ def push(t):
     doc = {"cpuName": "AMD Ryzen 7 7800X3D", "sensors": sensors, "clockOffsetSeconds": 0, "privilegeFail": False}
     tmp = fake + ".tmp"
     json.dump(doc, open(tmp, "w"))
-    os.replace(tmp, fake)
+    try:
+        os.replace(tmp, fake)
+    except PermissionError:   # being read right now; next second
+        pass
+    gpu = {"model": "RX 7800 XT", "core": round(52 + 4 * math.sin(t / 13) + random.uniform(-0.4, 0.4), 1),
+           "hot": round(66 + 5 * math.sin(t / 13), 1), "fan": round(1350 + 30 * math.sin(t / 11))}
+    json.dump(gpu, open(fake_gpu + ".tmp", "w"))
+    try:
+        os.replace(fake_gpu + ".tmp", fake_gpu)
+    except PermissionError:   # the tray is reading it right now; next second
+        pass
 
 
 def clean_edges(path, radius=8, bg=(28, 28, 33), border=(58, 58, 64), ss=4):
@@ -70,7 +81,7 @@ push(0)
 worker = subprocess.Popen([os.path.join(BIN, "LoopMedic.exe"), "--worker", "--root", work, "--fake-sensors", fake,
                            "--duration", "150"])   # healthy made-up values can never trip; no --dry-run so the badge reads ARMED
 time.sleep(3)
-tray = subprocess.Popen([os.path.join(BIN, "LoopMedicTray.exe"), "--dir", work, "--open"] + (["--theme", THEME] if THEME else []))
+tray = subprocess.Popen([os.path.join(BIN, "LoopMedicTray.exe"), "--dir", work, "--open", "--fake-gpu", fake_gpu] + (["--theme", THEME] if THEME else []))
 try:
     t0 = time.time()
     while time.time() - t0 < 70:

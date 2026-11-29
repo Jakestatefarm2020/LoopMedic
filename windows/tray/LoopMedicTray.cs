@@ -1,4 +1,4 @@
-// LoopMedic tray app - by Jacob Stiltner, (c) 2026
+// LoopMedic tray app - by Jake, (c) 2026
 // Shows LoopMedic's status (written by the SYSTEM watchdog to status.json) as a
 // tray icon + panel, and a pop-up with a countdown when it trips.
 // The watchdog does the actual shutdown, so protection never depends on this app.
@@ -17,16 +17,17 @@ using System.Media;
 using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("LoopMedic tray")]
-[assembly: System.Reflection.AssemblyCompany("Jacob Stiltner")]
+[assembly: System.Reflection.AssemblyCompany("Jake")]
 [assembly: System.Reflection.AssemblyProduct("LoopMedic")]
-[assembly: System.Reflection.AssemblyCopyright("(c) 2026 Jacob Stiltner")]
-[assembly: System.Reflection.AssemblyVersion("2.3.2.0")]
+[assembly: System.Reflection.AssemblyCopyright("(c) 2026 Jake")]
+[assembly: System.Reflection.AssemblyVersion("2.4.0.0")]
 
 namespace LoopMedicTray
 {
@@ -38,11 +39,14 @@ namespace LoopMedicTray
         static void Main(string[] args)
         {
             bool created;
+            string show = null;
             string dir = AppDomain.CurrentDomain.BaseDirectory;
             for (int i = 0; i < args.Length - 1; i++)
             {
                 if (args[i] == "--dir") dir = args[i + 1];
                 if (args[i] == "--theme") Theme.Apply(args[i + 1]);   // screenshots: a theme for this run only (not saved)
+                if (args[i] == "--show") show = args[i + 1];          // screenshots: also open "log" (power-off log) or "checkup"
+                if (args[i] == "--fake-gpu") GpuReader.FakeFile = args[i + 1];   // screenshots: made-up graphics card (no real hardware shown)
             }
             // one tray per data folder (a test tray with --dir can run next to the real one)
             string mutexName = "Local\\LoopMedicTray" + (args.Contains("--dir") ? "-" + (Path.GetFullPath(dir).ToLowerInvariant().GetHashCode() & 0x7fffffff) : "");
@@ -55,6 +59,7 @@ namespace LoopMedicTray
                 Application.SetCompatibleTextRenderingDefault(false);
                 var ctx = new TrayContext(dir);
                 if (open) ctx.OpenPanelSoon();
+                if (show != null) ctx.ShowSoon(show);
                 Application.Run(ctx);
             }
         }
@@ -75,6 +80,9 @@ namespace LoopMedicTray
         public double? PumpRpm, CpuTemp, PumpMinRpm, PumpStoppedRpm, CpuMaxTemp, DayMaxTemp, DayMinPump;
         public DateTime? LastPowerOffAt, SelfTestAt;
         public string LastPowerOffReason;
+        public string ShutdownKind, ShutdownAt, ShutdownText;            // power-off log: how the last boot ended (a day)
+        public string CheckupTitle; public bool CheckupGood; public DateTime? CheckupAt;   // the latest monthly checkup
+        public List<string> CheckupLines = new List<string>();
         public string HealthId, HealthText;
         public bool MailOn, EarlyWarningOn;   // early warning (pump slowing down): a notification only, never drawn in the panel
         public bool SelfTestOk;
@@ -131,6 +139,19 @@ namespace LoopMedicTray
                 {
                     var lp = (Dictionary<string, object>)sub;
                     st.LastPowerOffAt = Date(lp, "at"); st.LastPowerOffReason = Str(lp, "reason");
+                }
+                if (d.TryGetValue("lastShutdown", out sub) && sub is Dictionary<string, object>)
+                {
+                    var ls = (Dictionary<string, object>)sub;
+                    st.ShutdownKind = Str(ls, "kind"); st.ShutdownAt = Str(ls, "at"); st.ShutdownText = Str(ls, "verdictText");
+                }
+                if (d.TryGetValue("checkup", out sub) && sub is Dictionary<string, object>)
+                {
+                    var ck = (Dictionary<string, object>)sub;
+                    object gd, ln;
+                    st.CheckupTitle = Str(ck, "title"); st.CheckupAt = Date(ck, "at");
+                    st.CheckupGood = ck.TryGetValue("good", out gd) && gd is bool && (bool)gd;
+                    if (ck.TryGetValue("lines", out ln) && ln is object[]) foreach (var x in (object[])ln) { if (x != null) st.CheckupLines.Add(Convert.ToString(x)); }
                 }
                 object mo;
                 st.MailOn = d.TryGetValue("mail", out mo) && mo is bool && (bool)mo;
@@ -323,8 +344,14 @@ namespace LoopMedicTray
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         readonly Dictionary<string, Icon> icons = new Dictionary<string, Icon>();
         readonly ContextMenuStrip menu = new ContextMenuStrip();
-        readonly ToolStripMenuItem miPause, miTest, miThemes, miRelearn, miMail;
-        public readonly List<double> PumpHist = new List<double>(), CpuHist = new List<double>();
+        readonly ToolStripMenuItem miPause, miTest, miThemes, miRelearn, miMail, miFlight, miCheckup, miGpu;
+        public readonly List<double> PumpHist = new List<double>(), CpuHist = new List<double>(), GpuHist = new List<double>();
+        public readonly GpuReader Gpu = new GpuReader();
+        public bool ShowGpu = GpuReader.FakeFile != null || GpuReader.ShowSetting();
+        public bool HasFlightLog;
+        string flightKey = "";
+        DateTime lastGpuRead = DateTime.MinValue;
+        public string Dir { get { return dir; } }
         public Status Current = new Status();
         DateTime lastAt = DateTime.MinValue, lastHeartbeat = DateTime.MinValue;
         string iconState = null;
@@ -345,6 +372,10 @@ namespace LoopMedicTray
             menu.Items.Add(miPause);
             menu.Items.Add(miTest);
             menu.Items.Add("Open log", null, delegate { OpenLog(); });
+            miFlight = new ToolStripMenuItem("Last power-off log", null, delegate { ShowFlightLog(); });
+            menu.Items.Add(miFlight);
+            miCheckup = new ToolStripMenuItem("Last checkup", null, delegate { ShowCheckup(); });
+            menu.Items.Add(miCheckup);
             miThemes = new ToolStripMenuItem("Themes");
             foreach (string n in Theme.Names)
             {
@@ -352,6 +383,8 @@ namespace LoopMedicTray
                 miThemes.DropDownItems.Add(new ToolStripMenuItem(name, null, delegate { SetTheme(name); }));
             }
             menu.Items.Add(miThemes);
+            miGpu = new ToolStripMenuItem("Show graphics card", null, delegate { ToggleGpu(); });
+            menu.Items.Add(miGpu);
             miRelearn = new ToolStripMenuItem("Relearn normal pump speed", null, delegate { Relearn(); });
             menu.Items.Add(miRelearn);
             miMail = new ToolStripMenuItem("Send a test email", null, delegate {
@@ -367,6 +400,9 @@ namespace LoopMedicTray
                 miRelearn.Text = "Relearn normal " + Current.cooler + " speed";
                 miRelearn.Visible = Current.EarlyWarningOn;   // only with the (experimental) early warning on
                 miMail.Visible = Current.MailOn;   // only once email alerts are set up (mail.json)
+                miFlight.Visible = File.Exists(Path.Combine(dir, "flight-previous.json"));
+                miCheckup.Visible = Current.CheckupLines.Count > 0;
+                miGpu.Checked = ShowGpu;
             };
 
             ni.ContextMenuStrip = menu;
@@ -413,10 +449,80 @@ namespace LoopMedicTray
                 popup.Activate();
             }
             if (!tripping && popup != null) popup.Close();
+            if (panel != null && panel.Visible && ShowGpu && (DateTime.Now - lastGpuRead).TotalSeconds >= 2)
+            {
+                lastGpuRead = DateTime.Now;
+                var gr = Gpu.Last;
+                if (gr != null && gr.Core.HasValue) Push(GpuHist, gr.Core.Value);
+                Gpu.ReadSoon(dir);
+            }
+            string fk = (Current.ShutdownAt ?? "") + "|" + (Current.LastPowerOffAt.HasValue ? Current.LastPowerOffAt.Value.ToString("o") : "");
+            if (fk != flightKey) { flightKey = fk; HasFlightLog = FlightLog.Load(dir) != null; }
             if (panel != null && panel.Visible) panel.Invalidate();
         }
 
         static void Push(List<double> l, double v) { l.Add(v); if (l.Count > 300) l.RemoveAt(0); }
+
+        void ToggleGpu()
+        {
+            ShowGpu = !ShowGpu;
+            GpuReader.SaveSetting(ShowGpu);
+            GpuHist.Clear();
+            if (panel != null) panel.Invalidate();
+        }
+        public void ShowFlightLog()
+        {
+            var f = FlightLog.Load(dir);
+            if (f == null) { MessageBox.Show("The last power-off log can't be read (it's missing, damaged, or from a different LoopMedic version).", "LoopMedic", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+            var form = new FlightLogForm(f, OpenLog);
+            form.Show(); form.Activate();
+        }
+        public void ShowCheckup()
+        {
+            if (Current.CheckupLines.Count == 0) return;
+            var form = new CheckupForm(Current);
+            form.Show(); form.Activate();
+        }
+
+        // Shown once per thing, remembered per user (and per tray, if the file can't be written).
+        readonly HashSet<string> shownOnce = new HashSet<string>();
+        bool FirstTime(string file, string key)
+        {
+            if (shownOnce.Contains(file + key)) return false;
+            shownOnce.Add(file + key);
+            string seenFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LoopMedic", file);
+            try
+            {
+                var seen = File.Exists(seenFile) ? File.ReadAllLines(seenFile).Select(l => l.Trim()).Where(l => l.Length > 0).ToList() : new List<string>();
+                if (seen.Contains(key)) return false;
+                seen.Add(key);
+                Directory.CreateDirectory(Path.GetDirectoryName(seenFile));
+                File.WriteAllLines(seenFile, seen.Skip(Math.Max(0, seen.Count - 20)).ToArray());
+            }
+            catch { }
+            return true;
+        }
+        // an unexpected power-off: one notification (the panel keeps the note for a day, View log keeps the details)
+        void NotifyShutdown()
+        {
+            if (Current.ShutdownKind != "unexpected" || Current.ShutdownAt == null || !FirstTime("seen-shutdown.txt", Current.ShutdownAt)) return;
+            powerOffNoticeAt = DateTime.Now;
+            string t = Current.ShutdownText ?? "";
+            if (t.Length > 220) t = t.Substring(0, 217) + "...";
+            Notice("This PC powered off unexpectedly", t + " Details: LoopMedic panel > View log.", false, ToolTipIcon.Warning);
+        }
+        // monthly checkup: a notification ONLY when it needs a look (an all-good month just sits in the panel)
+        void NotifyCheckup()
+        {
+            if (Current.CheckupGood || !Current.CheckupAt.HasValue || Current.CheckupLines.Count == 0 || (DateTime.Now - Current.CheckupAt.Value).TotalDays > 7) return;
+            if (!FirstTime("seen-checkup.txt", Current.CheckupAt.Value.ToString("o"))) return;
+            powerOffNoticeAt = DateTime.Now;
+            var bad = Current.CheckupLines.Where(l => !l.EndsWith(": none.") && !l.StartsWith("Protected the whole") && !l.StartsWith("Self-test: passed")
+                                                       && !l.StartsWith("Hottest") && !l.Contains("never below")).ToList();
+            string t = string.Join(" ", bad.Count > 0 ? bad : Current.CheckupLines);
+            if (t.Length > 220) t = t.Substring(0, 217) + "...";
+            Notice("LoopMedic " + (Current.CheckupTitle ?? "checkup").ToLowerInvariant() + ": needs a look", t, false, ToolTipIcon.Warning);
+        }
 
         // Windows notifications when protection gets weaker or comes back.
         string lastProblem = null;          // what we last warned about ("" = all good)
@@ -484,6 +590,8 @@ namespace LoopMedicTray
         void Notify()
         {
             NotifyLastPowerOff();
+            if ((DateTime.Now - powerOffNoticeAt).TotalSeconds >= 15) NotifyShutdown();
+            if ((DateTime.Now - powerOffNoticeAt).TotalSeconds >= 15) NotifyCheckup();
             if ((DateTime.Now - powerOffNoticeAt).TotalSeconds >= 15) NotifyHealth();
             if ((DateTime.Now - powerOffNoticeAt).TotalSeconds < 15) return;   // let that one be read first
             string s = Current.State;
@@ -694,6 +802,12 @@ namespace LoopMedicTray
             panel.Show();
             panel.Activate();
         }
+        public void ShowSoon(string what)
+        {
+            var once = new System.Windows.Forms.Timer { Interval = 6000 };
+            once.Tick += delegate { once.Stop(); once.Dispose(); if (what == "log") ShowFlightLog(); else if (what == "checkup") ShowCheckup(); };
+            once.Start();
+        }
         public void OpenPanelSoon()
         {
             var once = new System.Windows.Forms.Timer { Interval = 2500 };
@@ -822,6 +936,8 @@ namespace LoopMedicTray
                     PumpColor(st), app.PumpHist, Math.Max(50, (st.PumpRpm ?? 0) * 0.10), fBig, fMid, fSmall, bDim);
                 DrawMetric(g, ref y, pad, W, "CPU", st.CpuTemp.HasValue ? st.CpuTemp.Value.ToString("0.0") : "—", "°C",
                     CpuColor(st), app.CpuHist, 1, fBig, fMid, fSmall, bDim);
+                var gpu = app.ShowGpu ? app.Gpu.Last : null;
+                if (gpu != null) DrawGpu(g, ref y, pad, W, gpu, fSmall, bDim);
 
                 // limits + today
                 string trips = (st.PumpStoppedRpm.HasValue ? "Trips: " + st.cooler + " stopped (≤ " + st.PumpStoppedRpm.Value.ToString("N0") + " rpm)" : "Trips: " + st.cooler + " < " + (st.PumpMinRpm ?? 0).ToString("N0") + " rpm") +
@@ -843,16 +959,29 @@ namespace LoopMedicTray
                     using (var sb = new SolidBrush(st.SelfTestOk ? Theme.Dim : Theme.Red)) g.DrawString(stx, fSmall, sb, pad, y);
                     y += 18 * S;
                 }
-                if (st.LastPowerOffAt.HasValue)
+                if (st.CheckupAt.HasValue && st.CheckupLines.Count > 0 && (DateTime.Now - st.CheckupAt.Value).TotalDays <= 7)
+                {
+                    string ck = (st.CheckupTitle ?? "Checkup") + ": " + (st.CheckupGood ? "all good" : "needs a look");
+                    using (var cb = new SolidBrush(st.CheckupGood ? Theme.Dim : Theme.WarnText)) g.DrawString(ck, fSmall, cb, pad, y);
+                    Link(g, "View", pad + g.MeasureString(ck, fSmall).Width + 4 * S, y, fSmall, delegate { app.ShowCheckup(); });
+                    y += 18 * S;
+                }
+                DateTime unexpectedAt = DateTime.MinValue;
+                bool unexpected = st.ShutdownKind == "unexpected" && st.ShutdownAt != null &&
+                                  DateTime.TryParse(st.ShutdownAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out unexpectedAt);
+                if (st.LastPowerOffAt.HasValue || unexpected)
                 {
                     using (var ab = new SolidBrush(Theme.WarnText))
                     {
-                        string lpx = "⚡ LoopMedic powered off this PC " + st.LastPowerOffAt.Value.ToString("MMM d, h:mm tt") + ": " + (st.LastPowerOffReason ?? "");
+                        string lpx = st.LastPowerOffAt.HasValue
+                            ? "⚡ LoopMedic powered off this PC " + st.LastPowerOffAt.Value.ToString("MMM d, h:mm tt") + ": " + (st.LastPowerOffReason ?? "")
+                            : "⚡ This PC powered off unexpectedly (" + unexpectedAt.ToLocalTime().ToString("MMM d, h:mm tt") + ").";
                         var box = new RectangleF(pad, y, W - pad * 2, 200 * S);
                         var sz = g.MeasureString(lpx, fSmall, (int)box.Width);
                         g.DrawString(lpx, fSmall, ab, box);
                         y += sz.Height + 2 * S;
                     }
+                    if (app.HasFlightLog) { Link(g, "View log", pad, y, fSmall, delegate { app.ShowFlightLog(); }); y += 18 * S; }
                 }
                 y += 4 * S;
                 if (st.State == "PAUSED" && st.PausedUntil.HasValue)
@@ -960,6 +1089,44 @@ namespace LoopMedicTray
             y += card.Height + 8 * S;
         }
 
+        // a text link (theme link colour, underlined on hover)
+        void Link(Graphics g, string text, float x, float y, Font f, Action click)
+        {
+            var sz = g.MeasureString(text, f);
+            var b = new Btn { Rect = new RectangleF(x, y, sz.Width, sz.Height), Text = "#link:" + text, Click = click };
+            buttons.Add(b);
+            bool hot = hover != null && hover.Text == b.Text;
+            using (var lf = new Font(f, hot ? FontStyle.Underline : FontStyle.Regular)) using (var lb = new SolidBrush(Theme.Link)) g.DrawString(text, lf, lb, x, y);
+        }
+
+        // graphics card, view only: one short card under the CPU (theme's other-fans colour, never a status colour)
+        void DrawGpu(Graphics g, ref float y, float pad, float W, GpuReading r, Font fSmall, Brush bDim)
+        {
+            var card = new RectangleF(pad, y, W - pad * 2, 45 * S);
+            using (var cb = new SolidBrush(Theme.Card)) using (var cp = Theme.Rounded(card, 8 * S)) g.FillPath(cb, cp);
+            float x = card.X + 12 * S;
+            var spark = new RectangleF(card.Right - 12 * S - 64 * S, card.Y + 10.5f * S, 64 * S, 24 * S);
+            using (var fVal = new Font("Segoe UI Semibold", 15f * S, GraphicsUnit.Pixel))
+            using (var fModel = new Font("Segoe UI", 9.5f * S, GraphicsUnit.Pixel))
+            using (var vb = new SolidBrush(Theme.Accent2))
+            {
+                g.DrawString("GPU", fSmall, bDim, x, card.Y + 7 * S);
+                string core = r.Core.Value.ToString("0") + " °C";
+                g.DrawString(core, fVal, vb, x + 30 * S, card.Y + 3 * S);
+                var parts = new List<string>();
+                if (r.Hot.HasValue) parts.Add("Hot " + r.Hot.Value.ToString("0") + "°");
+                if (r.Fan.HasValue) parts.Add(r.Fan.Value <= 0 && r.Core.Value < 60 ? "fan off" : r.Fan.Value.ToString("N0") + " rpm");
+                float dx = x + 30 * S + g.MeasureString(core, fVal).Width + 4 * S;
+                using (var sf = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisCharacter })
+                {
+                    g.DrawString(string.Join("  ·  ", parts), fSmall, bDim, new RectangleF(dx, card.Y + 7 * S, Math.Max(0, spark.X - dx - 6 * S), 18 * S), sf);
+                    if (!string.IsNullOrEmpty(r.Model)) g.DrawString(r.Model, fModel, bDim, new RectangleF(x, card.Y + 27 * S, spark.X - x - 6 * S, 14 * S), sf);
+                }
+            }
+            Theme.Spark(g, spark, app.GpuHist, Theme.Accent2, 1);
+            y += card.Height + 8 * S;
+        }
+
         void AddButton(Graphics g, RectangleF r, string text, Action click, Font f, bool accent)
         {
             var b = new Btn { Rect = r, Text = text, Click = click, Accent = accent };
@@ -969,6 +1136,406 @@ namespace LoopMedicTray
             using (var bb = new SolidBrush(bg)) using (var p = Theme.Rounded(r, 6 * S)) g.FillPath(bb, p);
             using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             using (var tb = new SolidBrush(accent ? Theme.On(Theme.Accent) : Theme.Text)) g.DrawString(text, f, tb, r, sf);
+        }
+    }
+
+    // ------------------------------------------------------------------ graphics card (view only)
+    // The tray reads the graphics card - never the protection service - and only while the panel is open, every
+    // 2 s on a background thread. LibreHardwareMonitor with ONLY the GPU switched on: no admin rights or driver
+    // needed. It's loaded by reflection, so a missing or different library just hides the GPU row. Read-only:
+    // nothing here can change a fan or a clock.
+    class GpuReading { public string Model; public double? Core, Hot, Fan; }
+
+    class GpuReader
+    {
+        object computer, hw;
+        string model;
+        volatile bool failed, busy;
+        public volatile GpuReading Last;
+        public static string FakeFile;    // screenshots only: {"model", "core", "hot", "fan"} read instead of the real card
+        readonly object gate = new object();
+
+        public void ReadSoon(string dir)
+        {
+            if (busy || failed) return;
+            busy = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { Read(dir); }
+                catch { failed = true; Last = null; }
+                finally { busy = false; }
+            });
+        }
+
+        static object Get(object o, string prop) { var p = o.GetType().GetProperty(prop); return p != null ? p.GetValue(o, null) : null; }
+
+        void Open(string dir)
+        {
+            string dll = Path.Combine(dir, "lhm", "LibreHardwareMonitorLib.dll");
+            if (!File.Exists(dll)) dll = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "lhm", "LibreHardwareMonitorLib.dll");
+            if (!File.Exists(dll)) { failed = true; return; }
+            var asm = Assembly.LoadFrom(dll);
+            var type = asm.GetType("LibreHardwareMonitor.Hardware.Computer");
+            computer = Activator.CreateInstance(type);
+            type.GetProperty("IsGpuEnabled").SetValue(computer, true, null);
+            type.GetMethod("Open", Type.EmptyTypes).Invoke(computer, null);
+            // one discrete card: NVIDIA, then AMD, then Intel Arc. Built-in graphics (names ending in "Graphics") are skipped.
+            int best = 0;
+            foreach (object h in (System.Collections.IEnumerable)Get(computer, "Hardware"))
+            {
+                string kind = Convert.ToString(Get(h, "HardwareType")), name = Convert.ToString(Get(h, "Name")) ?? "";
+                int score = kind == "GpuNvidia" ? 3
+                          : kind == "GpuAmd" ? (Regex.IsMatch(name, @"Graphics\s*$", RegexOptions.IgnoreCase) ? 0 : 2)
+                          : kind == "GpuIntel" ? (Regex.IsMatch(name, @"Arc.*\b[AB]\d{3}", RegexOptions.IgnoreCase) ? 1 : 0) : 0;
+                if (score > best) { best = score; hw = h; model = ShortName(name); }
+            }
+        }
+
+        // "AMD Radeon RX 7800 XT" -> "RX 7800 XT", "NVIDIA GeForce RTX 4070" -> "RTX 4070"
+        public static string ShortName(string n)
+        {
+            n = Regex.Replace(n ?? "", @"\((R|TM)\)", "", RegexOptions.IgnoreCase);
+            n = Regex.Replace(n, @"\b(AMD|NVIDIA|Intel|Radeon|GeForce)\b", "", RegexOptions.IgnoreCase);
+            n = Regex.Replace(n, @"\bGraphics\s*$", "", RegexOptions.IgnoreCase);
+            return Regex.Replace(n, @"\s+", " ").Trim();
+        }
+
+        void Read(string dir)
+        {
+            if (FakeFile != null)
+            {
+                Dictionary<string, object> f;
+                try { f = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(FakeFile)) as Dictionary<string, object>; }
+                catch (IOException) { return; }   // caught mid-replace: keep the last reading
+                Func<string, double?> num = k => f != null && f.ContainsKey(k) && f[k] != null ? (double?)Convert.ToDouble(f[k], CultureInfo.InvariantCulture) : null;
+                Last = new GpuReading { Model = f != null && f.ContainsKey("model") ? Convert.ToString(f["model"]) : "", Core = num("core"), Hot = num("hot"), Fan = num("fan") };
+                return;
+            }
+            lock (gate)
+            {
+                if (computer == null) Open(dir);
+                if (hw == null) { failed = true; Last = null; return; }
+                hw.GetType().GetMethod("Update", Type.EmptyTypes).Invoke(hw, null);
+                double? core = null, hot = null, fan = null;
+                foreach (object s in (System.Collections.IEnumerable)Get(hw, "Sensors"))
+                {
+                    string type = Convert.ToString(Get(s, "SensorType")), name = Convert.ToString(Get(s, "Name")) ?? "";
+                    object v = Get(s, "Value");
+                    if (v == null) continue;
+                    double d = Convert.ToDouble(v, CultureInfo.InvariantCulture);
+                    if (double.IsNaN(d)) continue;
+                    if (type == "Temperature" && name == "GPU Core") core = d;
+                    else if (type == "Temperature" && name.IndexOf("Hot Spot", StringComparison.OrdinalIgnoreCase) >= 0) hot = d;
+                    else if (type == "Fan" && !fan.HasValue) fan = d;
+                }
+                Last = core.HasValue ? new GpuReading { Model = model, Core = core, Hot = hot, Fan = fan } : null;
+            }
+        }
+
+        // the graphics card row: on by default on desktops, off on laptops (reading a sleeping graphics card wakes it up)
+        static string SettingsFile { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LoopMedic", "gpu.txt"); } }
+        public static bool ShowSetting()
+        {
+            try { if (File.Exists(SettingsFile)) return File.ReadAllText(SettingsFile).Trim() != "off"; } catch { }
+            try
+            {
+                var b = SystemInformation.PowerStatus.BatteryChargeStatus;
+                return (b & BatteryChargeStatus.NoSystemBattery) != 0 || b == BatteryChargeStatus.Unknown;
+            }
+            catch { return true; }
+        }
+        public static void SaveSetting(bool on)
+        {
+            try { Directory.CreateDirectory(Path.GetDirectoryName(SettingsFile)); File.WriteAllText(SettingsFile, on ? "on" : "off"); } catch { }
+        }
+    }
+
+    // ------------------------------------------------------------------ power-off log window ("View log")
+    // Shows flight-previous.json, written by the watchdog at the first start after a power-off: the last ~5 minutes
+    // of pump speed and CPU temperature, a few key numbers, what LoopMedic makes of it, and the last log lines.
+    // The tray only ever reads it (capped at 64 KB, format version checked).
+    class FlightLog
+    {
+        public Dictionary<string, object> Doc, Shutdown;
+        public List<double?[]> Samples = new List<double?[]>();
+        public double? TripT;
+
+        public static FlightLog Load(string dir)
+        {
+            try
+            {
+                string p = Path.Combine(dir, "flight-previous.json");
+                var fi = new FileInfo(p);
+                if (!fi.Exists || fi.Length > 64 * 1024) return null;
+                string json;
+                using (var fs = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var sr = new StreamReader(fs)) json = sr.ReadToEnd();
+                var d = new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>;
+                object o;
+                if (d == null || !d.TryGetValue("v", out o) || Convert.ToInt32(o) != 1) return null;
+                var f = new FlightLog { Doc = d };
+                if (d.TryGetValue("shutdown", out o)) f.Shutdown = o as Dictionary<string, object>;
+                if (f.Shutdown == null) return null;
+                if (d.TryGetValue("samples", out o) && o is object[])
+                    foreach (object s in (object[])o)
+                    {
+                        var a = s as object[];
+                        if (a == null || a.Length != 4 || a[0] == null) continue;
+                        var row = new double?[4];
+                        for (int i = 0; i < 4; i++) row[i] = a[i] == null ? (double?)null : Convert.ToDouble(a[i], CultureInfo.InvariantCulture);
+                        f.Samples.Add(row);
+                    }
+                if (d.TryGetValue("trip", out o) && o is Dictionary<string, object>)
+                {
+                    object t;
+                    if (((Dictionary<string, object>)o).TryGetValue("t", out t) && t != null) f.TripT = Convert.ToDouble(t, CultureInfo.InvariantCulture);
+                }
+                return f;
+            }
+            catch { return null; }
+        }
+        public string S(string k) { object o; return Doc.TryGetValue(k, out o) && o != null ? Convert.ToString(o, CultureInfo.InvariantCulture) : null; }
+        public double? N(string k) { object o; try { return Doc.TryGetValue(k, out o) && o != null && !(o is bool) ? Convert.ToDouble(o, CultureInfo.InvariantCulture) : (double?)null; } catch { return null; } }
+        public string Sh(string k) { object o; return Shutdown.TryGetValue(k, out o) && o != null ? Convert.ToString(o, CultureInfo.InvariantCulture) : null; }
+        public string[] LogTail()
+        {
+            object o;
+            return Doc.TryGetValue("logTail", out o) && o is object[] ? ((object[])o).Select(x => Convert.ToString(x)).ToArray() : new string[0];
+        }
+    }
+
+    class InfoForm : Form
+    {
+        protected readonly float S;
+        protected readonly List<Btn> buttons = new List<Btn>();
+        protected Btn hover;
+        public InfoForm(string title, int w, int h)
+        {
+            S = Theme.Scale();
+            Text = title;
+            FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Theme.Bg; DoubleBuffered = true;
+            ClientSize = new Size((int)(w * S), (int)(h * S));
+            try { Icon = TrayContext.MakeIcon("ARMED"); } catch { }
+            KeyPreview = true;
+            KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Close(); };
+            MouseMove += (s, e) => { var hv = buttons.FirstOrDefault(b => b.Rect.Contains(e.Location)); if (hv != hover) { hover = hv; Cursor = hv != null ? Cursors.Hand : Cursors.Default; Invalidate(); } };
+            MouseClick += (s, e) => { var b = buttons.FirstOrDefault(x => x.Rect.Contains(e.Location)); if (b != null) b.Click(); };
+        }
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Theme.RoundCorners(this); }
+
+        protected void Button(Graphics g, RectangleF r, string text, Action click, Font f)
+        {
+            buttons.Add(new Btn { Rect = r, Text = text, Click = click });
+            bool hot = hover != null && hover.Text == text;
+            using (var bb = new SolidBrush(hot ? Theme.CardHot : Theme.Card)) using (var p = Theme.Rounded(r, 6 * S)) g.FillPath(bb, p);
+            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            using (var tb = new SolidBrush(Theme.Text)) g.DrawString(text, f, tb, r, sf);
+        }
+        protected float Wrapped(Graphics g, string text, Font f, Brush b, float x, float y, float w)
+        {
+            var sz = g.MeasureString(text, f, (int)w);
+            g.DrawString(text, f, b, new RectangleF(x, y, w, sz.Height + 2));
+            return sz.Height;
+        }
+        protected void Fit(float y)
+        {
+            int need = (int)Math.Ceiling(y);
+            if (Math.Abs(need - ClientSize.Height) > 2) { ClientSize = new Size(ClientSize.Width, need); Invalidate(); }
+        }
+    }
+
+    class FlightLogForm : InfoForm
+    {
+        readonly FlightLog f;
+        readonly Action openLog;
+        public FlightLogForm(FlightLog f, Action openLog) : base("LoopMedic - power-off log", 600, 640) { this.f = f; this.openLog = openLog; }
+
+        static string When(string iso)
+        {
+            DateTime t;
+            return iso != null && DateTime.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out t) ? t.ToLocalTime().ToString("ddd MMM d, h:mm tt") : "";
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            buttons.Clear();
+            float W = ClientSize.Width, pad = 18 * S, y = 14 * S, w = W - pad * 2;
+            using (var fHead = new Font("Segoe UI Semibold", 16f * S, GraphicsUnit.Pixel))
+            using (var fSmall = new Font("Segoe UI", 12f * S, GraphicsUnit.Pixel))
+            using (var fTiny = new Font("Segoe UI", 10.5f * S, GraphicsUnit.Pixel))
+            using (var fMono = new Font("Consolas", 10.5f * S, GraphicsUnit.Pixel))
+            using (var bText = new SolidBrush(Theme.Text)) using (var bDim = new SolidBrush(Theme.Dim)) using (var bWarn = new SolidBrush(Theme.WarnText))
+            {
+                string kind = f.Sh("kind");
+                y += Wrapped(g, kind == "loopmedic" ? "LoopMedic powered this PC off" : "This PC powered off unexpectedly", fHead, bWarn, pad, y, w) + 2 * S;
+                g.DrawString(When(f.Sh("at")), fSmall, bDim, pad, y); y += 22 * S;
+                if (kind == "loopmedic") y += Wrapped(g, "Why: " + f.Sh("reason") + ".", fSmall, bText, pad, y, w) + 4 * S;
+                else
+                {
+                    if (f.Sh("kindLine") != null) y += Wrapped(g, f.Sh("kindLine"), fSmall, bText, pad, y, w) + 4 * S;
+                    y += Wrapped(g, f.Sh("verdictText") ?? "", fSmall, bText, pad, y, w) + 4 * S;
+                }
+                y += 6 * S;
+
+                string what = f.S("pumpLabel") ?? "pump";
+                string What = what.Length > 0 ? char.ToUpperInvariant(what[0]) + what.Substring(1) : what;
+                bool watched = f.Doc.ContainsKey("pumpWatched") && f.Doc["pumpWatched"] is bool && (bool)f.Doc["pumpWatched"];
+                double cpuMax = f.N("cpuMax") ?? 0;
+                if (f.Samples.Count < 2) { g.DrawString("No readings were saved before the power-off.", fSmall, bDim, pad, y); y += 24 * S; }
+                else
+                {
+                    if (watched) Graph(g, ref y, pad, w, What + " (rpm)", 1, f.N("pumpStopped"), f.N("pumpMin"), Theme.Accent, fTiny, bDim, "#,0");
+                    Graph(g, ref y, pad, w, "CPU (°C)", 2, cpuMax > 0 ? (double?)cpuMax : null, null, Theme.CpuAccent, fTiny, bDim, "0");
+                    y += Wrapped(g, KeyNumbers(what, watched, cpuMax), fSmall, bText, pad, y, w) + 8 * S;
+                }
+
+                var tail = f.LogTail();
+                if (tail.Length > 0)
+                {
+                    g.DrawString("LAST LOG LINES", fTiny, bDim, pad, y); y += 18 * S;
+                    float lh = fMono.GetHeight(g) + 1 * S;
+                    var card = new RectangleF(pad, y, w, tail.Length * lh + 12 * S);
+                    using (var cb = new SolidBrush(Theme.Card)) using (var cp = Theme.Rounded(card, 6 * S)) g.FillPath(cb, cp);
+                    using (var sf = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisCharacter })
+                        for (int i = 0; i < tail.Length; i++)
+                            g.DrawString(tail[i], fMono, bDim, new RectangleF(card.X + 8 * S, card.Y + 6 * S + i * lh, card.Width - 16 * S, lh), sf);
+                    y += card.Height + 10 * S;
+                }
+
+                float bw = 120 * S, bh = 30 * S;
+                Button(g, new RectangleF(W - pad - bw, y, bw, bh), "Close", delegate { Close(); }, fSmall);
+                Button(g, new RectangleF(W - pad - bw * 2 - 8 * S, y, bw, bh), "Open full log", delegate { openLog(); }, fSmall);
+                y += bh + 14 * S;
+            }
+            Fit(y);
+        }
+
+        string KeyNumbers(string what, bool watched, double cpuMax)
+        {
+            var bits = new List<string>();
+            var rpms = f.Samples.Where(s => s[1].HasValue).Select(s => s[1].Value).ToList();
+            var temps = f.Samples.Where(s => s[2].HasValue).Select(s => s[2].Value).ToList();
+            if (watched && rpms.Count > 0) bits.Add("Lowest " + what + " " + rpms.Min().ToString("#,0") + " rpm");
+            if (temps.Count > 0) bits.Add("hottest CPU " + temps.Max().ToString("0") + " °C");
+            var last = f.Samples[f.Samples.Count - 1];
+            if (last[3].HasValue) bits.Add("CPU load at the end " + last[3].Value.ToString("0") + "%");
+            // when it went wrong: the start of the last unbroken run of warning signs
+            double pmin = f.N("pumpMin") ?? 0, end = last[0].Value;
+            double? since = null;
+            for (int i = f.Samples.Count - 1; i >= 0; i--)
+            {
+                var s = f.Samples[i];
+                bool bad = (watched && s[1].HasValue && s[1].Value < pmin) || (cpuMax > 0 && s[2].HasValue && s[2].Value >= cpuMax - 10);
+                if (!bad) break;
+                since = s[0];
+            }
+            string tail = since.HasValue ? "Trouble started " + Ago(end - since.Value) + " before the end." : "No warning signs in these readings.";
+            if (bits.Count > 0) bits[0] = char.ToUpperInvariant(bits[0][0]) + bits[0].Substring(1);
+            return string.Join(" · ", bits) + ". " + tail;
+        }
+        static string Ago(double s) { return s < 90 ? s.ToString("0") + " s" : (s / 60).ToString("0.#") + " min"; }
+
+        // one graph: the last ~5 minutes, time = seconds before the last reading; dashed lines = the trip (red) and
+        // warning (amber) lines; a dashed white mark where the trip happened; gaps (sleep) are left open
+        void Graph(Graphics g, ref float y, float pad, float w, string label, int col, double? redLine, double? amberLine, Color c, Font fn, Brush bDim, string fmt)
+        {
+            var card = new RectangleF(pad, y, w, 120 * S);
+            using (var cb = new SolidBrush(Theme.Card)) using (var cp = Theme.Rounded(card, 8 * S)) g.FillPath(cb, cp);
+            g.DrawString(label, fn, bDim, card.X + 10 * S, card.Y + 6 * S);
+            var plot = new RectangleF(card.X + 46 * S, card.Y + 24 * S, card.Width - 58 * S, card.Height - 44 * S);
+            double end = f2(f.Samples[f.Samples.Count - 1][0]), span = Math.Max(60, Math.Min(300, end - f2(f.Samples[0][0])));
+            var vals = f.Samples.Where(s => s[col].HasValue).Select(s => s[col].Value).ToList();
+            if (vals.Count == 0) { g.DrawString("no readings", fn, bDim, plot.X, plot.Y); y += card.Height + 8 * S; return; }
+            double lo = vals.Min(), hi = vals.Max();
+            if (redLine.HasValue) { lo = Math.Min(lo, redLine.Value); hi = Math.Max(hi, redLine.Value); }
+            if (amberLine.HasValue) { lo = Math.Min(lo, amberLine.Value); hi = Math.Max(hi, amberLine.Value); }
+            double padV = Math.Max((hi - lo) * 0.1, col == 1 ? 50 : 2); lo = Math.Max(0, lo - padV); hi += padV;
+            Func<double, float> X = t => plot.X + (float)((t - (end - span)) / span) * plot.Width;
+            Func<double, float> Y = v => plot.Bottom - (float)((v - lo) / (hi - lo)) * plot.Height;
+            using (var gp = new Pen(Theme.Line, 1f)) { g.DrawLine(gp, plot.X, plot.Bottom, plot.Right, plot.Bottom); }
+            g.DrawString(hi.ToString(fmt), fn, bDim, card.X + 6 * S, plot.Y - 7 * S);
+            g.DrawString(lo.ToString(fmt), fn, bDim, card.X + 6 * S, plot.Bottom - 7 * S);
+            for (int m = 0; m * 60 <= span; m++)
+            {
+                string tl = m == 0 ? "0" : "-" + m + " min";
+                var ts = g.MeasureString(tl, fn);
+                float tx = X(end - m * 60);
+                g.DrawString(tl, fn, bDim, Math.Max(plot.X - ts.Width / 2, Math.Min(tx - ts.Width / 2, plot.Right - ts.Width)), plot.Bottom + 2 * S);
+            }
+            Action<double?, Color> dashed = delegate (double? v, Color lc)
+            {
+                if (!v.HasValue || v.Value < lo || v.Value > hi) return;
+                using (var p = new Pen(lc, 1.2f) { DashStyle = DashStyle.Dash }) g.DrawLine(p, plot.X, Y(v.Value), plot.Right, Y(v.Value));
+            };
+            dashed(amberLine, Theme.Amber);
+            dashed(redLine, Theme.Red);
+            if (f.TripT.HasValue && f.TripT.Value >= end - span && f.TripT.Value <= end + 1)
+                using (var p = new Pen(Theme.Text, 1f) { DashStyle = DashStyle.Dot }) g.DrawLine(p, X(f.TripT.Value), plot.Y, X(f.TripT.Value), plot.Bottom);
+            var run = new List<PointF>();
+            double? prevT = null;
+            using (var pen = new Pen(c, 1.8f) { LineJoin = LineJoin.Round })
+            {
+                foreach (var s in f.Samples)
+                {
+                    double t = s[0].Value;
+                    if (t < end - span) continue;
+                    if (!s[col].HasValue || (prevT.HasValue && t - prevT.Value > 10))
+                    {
+                        if (run.Count > 1) g.DrawLines(pen, run.ToArray());
+                        run.Clear();
+                    }
+                    if (s[col].HasValue) run.Add(new PointF(X(t), Y(s[col].Value)));
+                    prevT = t;
+                }
+                if (run.Count > 1) g.DrawLines(pen, run.ToArray());
+            }
+            y += card.Height + 8 * S;
+        }
+        static double f2(double? v) { return v ?? 0; }
+    }
+
+    // ------------------------------------------------------------------ monthly checkup window
+    class CheckupForm : InfoForm
+    {
+        readonly Status st;
+        public CheckupForm(Status st) : base("LoopMedic - " + (st.CheckupTitle ?? "checkup"), 520, 300) { this.st = st; }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            buttons.Clear();
+            float W = ClientSize.Width, pad = 18 * S, y = 14 * S, w = W - pad * 2;
+            using (var fHead = new Font("Segoe UI Semibold", 16f * S, GraphicsUnit.Pixel))
+            using (var fSmall = new Font("Segoe UI", 12f * S, GraphicsUnit.Pixel))
+            using (var bText = new SolidBrush(Theme.Text)) using (var bDim = new SolidBrush(Theme.Dim))
+            {
+                g.DrawString(st.CheckupTitle ?? "Checkup", fHead, bText, pad, y); y += 28 * S;
+                using (var vb = new SolidBrush(st.CheckupGood ? Theme.Green : Theme.WarnText))
+                    g.DrawString(st.CheckupGood ? "All good" : "Needs a look", fSmall, vb, pad, y);
+                if (st.CheckupAt.HasValue)
+                {
+                    string d = "made " + st.CheckupAt.Value.ToString("MMM d");
+                    var ds = g.MeasureString(d, fSmall);
+                    g.DrawString(d, fSmall, bDim, W - pad - ds.Width, y);
+                }
+                y += 26 * S;
+                foreach (string line in st.CheckupLines)
+                {
+                    g.DrawString("•", fSmall, bDim, pad, y);
+                    y += Wrapped(g, line, fSmall, bText, pad + 14 * S, y, w - 14 * S) + 6 * S;
+                }
+                y += 6 * S;
+                float bw = 120 * S, bh = 30 * S;
+                Button(g, new RectangleF(W - pad - bw, y, bw, bh), "Close", delegate { Close(); }, fSmall);
+                y += bh + 14 * S;
+            }
+            Fit(y);
         }
     }
 

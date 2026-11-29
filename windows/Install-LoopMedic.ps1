@@ -1,4 +1,4 @@
-# LoopMedic by Jacob Stiltner, (c) 2026
+# LoopMedic by Jake, (c) 2026
 # Run as admin.
 #   Install-LoopMedic.ps1            install / update the watchdog + tray app and start them
 #   Install-LoopMedic.ps1 -Uninstall stop and remove everything
@@ -129,7 +129,9 @@ if (Test-Path $mailNew) {
   "Username": "",
   "Password": "",
   "From": "",
-  "To": ""
+  "To": "",
+  "_monthly": "MonthlyCheckup true = also a short report once a month (the subject says all good or needs a look).",
+  "MonthlyCheckup": false
 }
 '@ | Set-Content $mailDest -Encoding UTF8
 }
@@ -155,7 +157,7 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
     -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) `
     -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $triggers -Principal $principal -Settings $settings `
-    -Description 'LoopMedic by Jacob Stiltner. Powers the PC off if the AIO pump stops or the CPU overheats. Log: C:\ProgramData\LoopMedic\loopmedic.log' | Out-Null
+    -Description 'LoopMedic by Jake. Powers the PC off if the AIO pump stops or the CPU overheats. Log: C:\ProgramData\LoopMedic\loopmedic.log' | Out-Null
 Start-ScheduledTask -TaskName $TaskName
 
 if (Test-Path $TrayExe) {

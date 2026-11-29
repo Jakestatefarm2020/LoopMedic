@@ -1,4 +1,4 @@
-# LoopMedic by Jacob Stiltner, (c) 2026
+# LoopMedic by Jake, (c) 2026
 # Update in place, keeping your settings. The tray app starts this (as admin) after it has downloaded a new
 # version and checked its signature; you can also run it yourself from an unzipped release folder.
 #   1. builds the new version (build.ps1)

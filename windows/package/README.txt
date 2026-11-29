@@ -1,6 +1,6 @@
 ==========================================================================
-  LOOPMEDIC 2.3
-  by Jacob Stiltner
+  LOOPMEDIC 2.4
+  by Jake
 
   Powers your PC off if your CPU cooler (AIO pump or air cooler fan)
   stops, instead of letting the CPU sit at its thermal limit unnoticed.
@@ -51,7 +51,8 @@ tested so far, so it may give false warnings.
 
 EMAIL ALERTS (optional): with your own mail server, LoopMedic can email
 you when it powers the PC off, when it's back on, when a warning starts
-or clears, and if its self-test fails. See "EMAIL ALERTS" below.
+or clears, if its self-test fails, and if it can't protect the PC at all
+(for example a missing sensor driver). See "EMAIL ALERTS" below.
 
 It doesn't touch your cooler's app (NZXT CAM, iCUE, etc.); that keeps
 working as normal. LoopMedic only READS sensors; it never changes a fan
@@ -103,10 +104,11 @@ INSTALL (about 3 minutes)
 
    Step 3 - Asks what cools your CPU (1 = AIO / water loop, 2 = air
             cooler), then which sensor to watch. You'll see a numbered
-            list of fan sensors and their rpm. If one looks like the
-            pump (or the CPU fan), it's marked and Enter picks it.
-            The pump is usually the one at 1,500-4,000 rpm; the 0 rpm
-            entries are empty headers.
+            list of fan sensors, fastest on top, with live speeds: change
+            the pump speed in your cooler app and watch which number
+            moves. If one looks like the pump (or the CPU fan), it's
+            marked and Enter picks it. The pump is usually the one at
+            1,500-4,000 rpm; the 0 rpm entries are empty headers.
             Pick 0 if your pump isn't on a motherboard header.
             Air cooler: a CPU fan that stops at idle ("zero RPM" / fan
             stop in the BIOS) can't be watched - setup tells you.
@@ -115,7 +117,8 @@ INSTALL (about 3 minutes)
 
    Step 4 - Suggests a CPU temperature limit for YOUR chip (from a table
             of common AMD and Intel CPUs). Press Enter to take it, type
-            your own, or press L to pick your CPU family from the list.
+            your own (80 or 80c both work), or press L to pick your CPU
+            family from the list.
             - Most chips: 5 C under the maker's maximum, held 30 sec.
             - Ryzen 7000/9000 (non-X3D) and Intel 12th gen and newer are
               designed to sit AT their maximum under heavy load, so for
@@ -131,14 +134,17 @@ INSTALL (about 3 minutes)
 
    Step 6 - Runs a safe test, then installs. It pretends the pump reads
             0 rpm and checks that LoopMedic reacts; nothing powers off.
-            Then answer Y to install.
+
+  All the questions come first. The last one is "Run the safe test and
+  install?" - after you answer Y it runs to the end on its own (about
+  2 minutes); if the test fails, nothing is installed.
 
 You're done. It now starts with Windows.
 
   NOT SURE WHICH SENSOR IS THE PUMP?
-  Run Watch-Pump.bat (it shows every fan for 90 seconds). While it runs,
-  change the pump speed in your cooler app: the number that moves is your
-  pump. Then run Install.bat again and pick it.
+  The list in step 3 is live: change the pump speed in your cooler app
+  while it's on screen and the number that moves is your pump.
+  (Watch-Pump.bat shows the same live list on its own, any time.)
 
 
 --------------------------------------------------------------------------
@@ -169,10 +175,16 @@ under the ^ arrow - drag it onto the taskbar to keep it visible).
                  - today's CPU peak and lowest pump speed
                  - the last self-test result
                  - every fan with a speed bar (pump in green)
+                 - your graphics card (temperature, hot spot, fan) under
+                   the CPU - view only, never trips or warns
+                 - after a power-off: a note with "View log"; after a
+                   monthly checkup: a line with "View"
                  - buttons: Pause 30 min / Run test / Open log
                  - bottom-left dot: Live (green), Waiting for sensors
                    (orange, 10-20 sec old), Offline (20+ sec)
   Right-click  the same actions, plus:
+                 - Last power-off log, Last checkup
+                 - Show graphics card (off by default on laptops)
                  - Themes: Stealth (default, dark), Atomic (navy and
                    yellow), Dark Side (blue and pink), Neon Dark (magenta
                    and cyan), Neon Light (magenta, violet and orange
@@ -243,6 +255,25 @@ log: Event Viewer > Windows Logs > Application, source "LoopMedic".
   1050 is the one to look for: it's written after the restart, from
   LoopMedic's own record, which is saved to disk before the power-off.
   loopmedic.log has every line too.
+
+POWER-OFF LOG. LoopMedic keeps the last ~5 minutes of pump speed, CPU
+temperature and CPU load and saves them every 60 s (every 10 s while
+something is wrong, and at once when it starts a power-off). After the PC
+comes back: right-click the shield > Last power-off log, or "View log" in
+the panel - both graphs, where it went wrong and the last log lines. The
+power-off email includes the last minute of readings too.
+
+If the PC went off WITHOUT a normal shutdown, the next start says so once
+- "This PC powered off unexpectedly" - using Windows' own records for that
+boot (a blue screen, the power button held down, or a sudden power cut /
+reset), with a verdict from LoopMedic's readings: heat or the cooler
+likely, probably not heat, not clear, or not enough data. A normal
+shutdown, restart or Fast Startup never shows this.
+
+MONTHLY CHECKUP. Right after the monthly self-test: six lines on the last
+month (protected the whole time?, power-offs, warnings, self-test, hottest
+CPU, slowest pump). Right-click > Last checkup; a notification only if it
+needs a look.
 
 Other lines you may see in the log (none of them powers anything off):
   OK ... 3 one-reading pump glitches ignored   (in the hourly line)
@@ -448,6 +479,8 @@ Type the password as plain text: LoopMedic encrypts it straight away
 (only this PC can read it back). If the file has a mistake, the log says
 so and the previous mail settings keep working.
 Then right-click the shield > Send a test email.
+"MonthlyCheckup": true also emails the monthly checkup (subject "all good"
+or "needs a look") - proof LoopMedic is running and email works.
 
 
 --------------------------------------------------------------------------
