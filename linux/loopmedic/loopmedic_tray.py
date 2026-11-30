@@ -254,6 +254,7 @@ class Status:
         self.selftest_at, self.selftest_ok = None, None
         self.day_max_temp = self.day_min_pump = None
         self.paused_until = self.trip_deadline = None
+        self.pause_cpu_limit = None
         self.trip_kind = self.trip_reason = self.trip_id = None
         self.test_available_in = 0
         self.cpu_name = ""
@@ -304,6 +305,8 @@ class Status:
             st.selftest_at, st.selftest_ok = parse_when(sti.get("at")), bool(sti.get("ok"))
         st.day_max_temp, st.day_min_pump = num("dayMaxTemp"), num("dayMinPump")
         st.paused_until = parse_when(d.get("pausedUntil"))
+        pl = d.get("pauseCpuLimit")
+        st.pause_cpu_limit = float(pl) if isinstance(pl, (int, float)) else None
         st.trip_deadline = parse_when(d.get("tripDeadline"))
         st.trip_kind, st.trip_reason = d.get("tripKind"), d.get("tripReason")
         st.trip_id = d.get("tripId") if isinstance(d.get("tripId"), str) else None
@@ -559,7 +562,9 @@ class Panel(QWidget, Clickable):
         y += 4
         if st.state == "PAUSED" and st.paused_until:
             g.setPen(T.WarnText)
-            g.drawText(QPointF(pad, y - 4 + asc), f"Paused until {st.paused_until:%H:%M} - not protecting!")
+            what = (f" - pump check off, CPU backstop on at {st.pause_cpu_limit:.0f} C" if st.pause_cpu_limit is not None
+                    else " - not protecting!")
+            g.drawText(QPointF(pad, y - 4 + asc), f"Paused until {st.paused_until:%H:%M}{what}")
             y += 16
 
         # fans

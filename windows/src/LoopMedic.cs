@@ -1836,6 +1836,10 @@ namespace LoopMedic
                     cpuMaxTempC = CpuMinTripC;
                 }
             }
+            // Pause turns off the PUMP checks only (cooler firmware/software updates stop the pump on purpose). A CPU
+            // backstop stays armed at the chip's own max (TjMax; for an unknown CPU the higher of the limit and the
+            // fallback), never below the normal limit.
+            double pauseCpuLimit = Math.Max(cpuMaxTempC, known != null ? known.TjMax : CpuLimits.Fallback);
             // Timing limits: the ranges setup accepts, enforced here too, so a hand edit (CpuHotSeconds: 999999)
             // can't quietly switch a trip off. Only the slow end is limited - a quicker trip is never changed.
             pumpFailSeconds = Limit("PumpFailSeconds", pumpFailSeconds, 120);
@@ -2203,8 +2207,9 @@ namespace LoopMedic
                     }
                 }
                 bool paused = now < pauseEndMono;
-                if (paused && !wasPaused) Log.Write("PAUSED by the tray app until " + pauseUntilWall.Value.ToString("HH:mm", CultureInfo.InvariantCulture) + ".");
+                if (paused && !wasPaused) Log.Write("PAUSED by the tray app until " + pauseUntilWall.Value.ToString("HH:mm", CultureInfo.InvariantCulture) + " - " + pw + " checks off" + (tempCheckOn ? ", CPU backstop on at " + F(pauseCpuLimit) + " C." : "."));
                 if (!paused && wasPaused) Log.Write("Pause ended - ARMED again.");
+                if (paused != wasPaused) { pumpBadSince = null; neverSpunSince = null; hotSince = null; }   // each mode starts its own watch
                 wasPaused = paused;
 
                 DateTime? testAt = Control.Read("test.json", "requested");
@@ -2319,12 +2324,12 @@ namespace LoopMedic
                 }
 
                 // ---- checks ----
-                if (!inGrace && !paused && trip == null && now >= cooldownUntil)
+                if (!inGrace && trip == null && now >= cooldownUntil)
                 {
                     // Once a stall has started, a failed read counts as still stopped: a dying tach that
                     // alternates 0 / no reading must not keep restarting the window. Only a real reading above
                     // the stopped line clears it. (pumpBadSince empty here means rpm has a value.)
-                    if ((pump != null || simulating) && pumpEverOk && (rpm.HasValue || pumpBadSince.HasValue))
+                    if (!paused && (pump != null || simulating) && pumpEverOk && (rpm.HasValue || pumpBadSince.HasValue))
                     {
                         if (!rpm.HasValue || rpm.Value <= pumpStoppedRpm)
                         {
@@ -2354,7 +2359,7 @@ namespace LoopMedic
                     else pumpBadSince = null;
 
                     // never spun since boot + CPU hot at light load = the cooler really is dead
-                    bool neverSpunHot = (pump != null || simulating) && !pumpEverOk && rpm.HasValue && rpm.Value <= pumpStoppedRpm
+                    bool neverSpunHot = !paused && (pump != null || simulating) && !pumpEverOk && rpm.HasValue && rpm.Value <= pumpStoppedRpm
                                         && temp.HasValue && temp.Value >= neverSpunC && load.HasValue && load.Value <= neverSpunMaxLoad;
                     if (neverSpunHot && !neverSpunHeld)
                     {
@@ -2387,12 +2392,14 @@ namespace LoopMedic
 
                     if (tempCheckOn && trip == null && temp.HasValue)
                     {
-                        if (temp.Value >= cpuMaxTempC)
+                        double limitNow = paused ? pauseCpuLimit : cpuMaxTempC;
+                        string during = paused ? " during a pause (backstop " + F(pauseCpuLimit) + " C)" : "";
+                        if (temp.Value >= limitNow)
                         {
-                            if (!hotSince.HasValue) { hotSince = now; Log.Write("CPU hot: " + F(temp) + " C - watching."); }
+                            if (!hotSince.HasValue) { hotSince = now; Log.Write("CPU hot: " + F(temp) + " C" + during + " - watching."); }
                             else if (now - hotSince.Value >= cpuHotSeconds)
                             {
-                                trip = Protect("cpu", "CPU at " + F(temp) + " C for " + (int)(now - hotSince.Value) + "s (" + pw + " " + F(rpm) + " rpm)", delaySeconds, now, wall);
+                                trip = Protect("cpu", "CPU at " + F(temp) + " C for " + (int)(now - hotSince.Value) + "s" + during + " (" + pw + " " + F(rpm) + " rpm)", delaySeconds, now, wall);
                                 pumpBadSince = null; hotSince = null;
                                 cooldownUntil = now + rearmSeconds;
                             }
@@ -2544,6 +2551,7 @@ namespace LoopMedic
                     { "pumpMinRpm", pumpMinRpm }, { "pumpStoppedRpm", pumpStoppedRpm }, { "cpuMaxTemp", tempCheckOn ? cpuMaxTempC : 0 },
                     { "dayMaxTemp", dayMaxTemp }, { "dayMinPump", dayMinPump },
                     { "pausedUntil", paused && pauseUntilWall.HasValue ? Json.Iso(pauseUntilWall.Value) : null },
+                    { "pauseCpuLimit", paused && tempCheckOn ? (object)pauseCpuLimit : null },
                     { "tripKind", shown != null ? shown.Kind : null }, { "tripReason", shown != null ? shown.Reason : null }, { "tripId", shown != null ? shown.Id : null },
                     { "tripDeadline", shown != null ? Json.Iso(wall.AddSeconds(shown.DeadlineMono - now)) : null },
                     { "testAvailableIn", testIn },

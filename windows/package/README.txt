@@ -163,8 +163,8 @@ under the ^ arrow - drag it onto the taskbar to keep it visible).
                          slower than usual. The panel says what; a
                          Windows notification pops up too.
   blue, T                TEST, or STARTING (first 20 sec after boot)
-  grey, II               PAUSED - protection off (max 30 min, resumes
-                         by itself)
+  grey, II               PAUSED - pump check off, CPU backstop still on
+                         at the CPU's max (max 30 min, resumes by itself)
   dark grey, ?           OFFLINE - no data for 20+ sec
 
   Hover        one-line summary

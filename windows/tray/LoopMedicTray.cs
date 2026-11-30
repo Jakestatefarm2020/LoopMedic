@@ -83,7 +83,7 @@ namespace LoopMedicTray
         public bool Air;             // air cooler mode: the CPU fan is watched instead of a pump
         public string Cooler { get { return Air ? "CPU fan" : "Pump"; } }
         public string cooler { get { return Air ? "CPU fan" : "pump"; } }
-        public double? PumpRpm, CpuTemp, PumpMinRpm, PumpStoppedRpm, CpuMaxTemp, DayMaxTemp, DayMinPump;
+        public double? PumpRpm, CpuTemp, PumpMinRpm, PumpStoppedRpm, CpuMaxTemp, DayMaxTemp, DayMinPump, PauseCpuLimit;
         public DateTime? LastPowerOffAt, SelfTestAt;
         public string LastPowerOffReason;
         public string ShutdownKind, ShutdownAt, ShutdownText;            // power-off log: how the last boot ended (a day)
@@ -138,6 +138,7 @@ namespace LoopMedicTray
                 st.DayMaxTemp = Num(d, "dayMaxTemp"); st.DayMinPump = Num(d, "dayMinPump");
                 st.CpuName = Str(d, "cpuName") ?? "";
                 st.PausedUntil = Date(d, "pausedUntil"); st.TripDeadline = Date(d, "tripDeadline");
+                st.PauseCpuLimit = Num(d, "pauseCpuLimit");
                 st.TripKind = Str(d, "tripKind"); st.TripReason = Str(d, "tripReason"); st.TripId = Str(d, "tripId"); st.TestAvailableIn = Num(d, "testAvailableIn");
                 st.Version = Str(d, "version") ?? "";
                 st.PumpStoppedRpm = Num(d, "pumpStoppedRpm");
@@ -1028,7 +1029,8 @@ namespace LoopMedicTray
                 y += 4 * S;
                 if (st.State == "PAUSED" && st.PausedUntil.HasValue)
                 {
-                    using (var ab = new SolidBrush(Theme.WarnText)) g.DrawString("Paused until " + st.PausedUntil.Value.ToString("t") + " - not protecting!", fSmall, ab, pad, y - 4 * S);
+                    string what = st.PauseCpuLimit.HasValue ? " - pump check off, CPU backstop on at " + st.PauseCpuLimit.Value.ToString("0", CultureInfo.InvariantCulture) + " C" : " - not protecting!";
+                    using (var ab = new SolidBrush(Theme.WarnText)) g.DrawString("Paused until " + st.PausedUntil.Value.ToString("t") + what, fSmall, ab, pad, y - 4 * S);
                 }
 
                 // fans

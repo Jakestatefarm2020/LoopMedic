@@ -66,6 +66,11 @@ LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers 
   plain Windows message. That tray restarts itself on the new file (never during a countdown), or says once
   that it needs a sign-out if its file is old too.
 
+- Changed: Pause now switches off the pump checks only. A CPU backstop stays on while paused, at the CPU's
+  own maximum temperature (TjMax; for a CPU LoopMedic doesn't know, the higher of your limit and 95 C), so a
+  CPU that overheats during a firmware update or fan calibration still powers off (normal countdown and
+  Cancel). The tray says "pump check off, CPU backstop on at X C" while paused.
+
 ## 2.4.0 — 2026-11-29
 
 - **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and

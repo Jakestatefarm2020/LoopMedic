@@ -288,6 +288,33 @@ def t_cpu_trip():
     return p
 
 
+def t_pause_keeps_cpu_backstop():
+    # paused: pump at 0 and CPU over the normal limit but under the backstop -> nothing; then over the backstop -> CPU trip
+    r = Rig("pause_backstop", CpuHotSeconds=4).start(duration=34)
+    time.sleep(6); r.control("pause.json", "until", datetime.now() + timedelta(minutes=20))
+    time.sleep(3); st = r.status()
+    r.push(pump=0, temp=88)
+    time.sleep(10); quiet = r.log()
+    r.push(temp=93)
+    r.wait(); log = r.log(); p = []
+    expect(st.get("state") == "PAUSED" and st.get("pauseCpuLimit") == 90, f"paused, backstop 90 C in status.json ({st.get('state')}, {st.get('pauseCpuLimit')})", p)
+    expect("DRY RUN - trip" not in quiet, "no trip while paused for a stopped pump or CPU under the backstop", p)
+    expect("during a pause" in log and "DRY RUN - trip: CPU at" in log, "CPU over the backstop while paused -> CPU trip", p)
+    return p
+
+
+def t_pause_ends_pump_trip_armed_again():
+    r = Rig("pause_ends", temp=70).start(duration=40)   # warm CPU: the normal 10 s pump window
+    time.sleep(6); r.control("pause.json", "until", datetime.now() + timedelta(seconds=12))
+    time.sleep(2); r.push(pump=0)
+    time.sleep(9); during = r.log()
+    r.wait(); log = r.log(); p = []
+    expect("DRY RUN - trip" not in during, "pump at 0 while paused -> no trip", p)
+    expect("Pause ended - ARMED again" in log, "pause ended", p)
+    expect("DRY RUN - trip: pump at 0 rpm" in log, "after the pause the pump trip fires", p)
+    return p
+
+
 def t_pause_capped():
     r = Rig("pause").start(duration=22)
     time.sleep(6); r.control("pause.json", "until", datetime(2099, 1, 1))

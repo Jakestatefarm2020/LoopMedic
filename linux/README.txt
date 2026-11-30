@@ -88,7 +88,8 @@ THE TRAY ICON
                   than usual. The panel says what; a notification pops
                   up too.
   blue, T         TEST, or STARTING (first 20 s after boot)
-  grey, II        PAUSED (max 30 min, resumes by itself)
+  grey, II        PAUSED - pump check off, CPU backstop still on at the
+                  CPU's max (max 30 min, resumes by itself)
   dark grey, ?    OFFLINE - no data from the service for 20+ s
                   (the panel's Live dot turns orange "Waiting" at 10 s)
 

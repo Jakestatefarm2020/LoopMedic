@@ -1720,6 +1720,11 @@ def main(argv=None):
             log(f"CpuMaxTempC {cpu_max:g} C is below {CPU_MIN_TRIP_C:g} C - that would power off an idle PC; "
                 f"using {CPU_MIN_TRIP_C:g} C.")
             cpu_max = CPU_MIN_TRIP_C
+    # Pause turns off the PUMP checks only (cooler firmware/software updates stop the pump on purpose). A CPU backstop
+    # stays armed at the chip's own max (TjMax; for an unknown CPU the higher of the limit and the fallback), never
+    # below the normal limit.
+    tj_now = cpu_tjmax_for(cpu_now, limits)
+    pause_cpu_limit = max(cpu_max, tj_now if tj_now is not None else fallback_c)
     # Timing limits: the ranges setup accepts, enforced here too, so a hand edit (CpuHotSeconds: 999999)
     # can't quietly switch a trip off. Only the slow end is limited - a quicker trip is never changed.
     def limit(name, value, hi, lo=None):
@@ -2312,11 +2317,11 @@ def main(argv=None):
                 last_degraded_mail = mtext
 
             # --- checks
-            if not in_grace and not paused and not trip and mono >= cooldown_until:
+            if not in_grace and not trip and mono >= cooldown_until:
                 # Once a stall has started, a failed read counts as still stopped: a dying tach that alternates
                 # 0 / no reading must not keep restarting the window. Only a real reading above the stopped line
                 # clears it. (pump_bad_since None here means rpm has a value.)
-                if (pump or simulating) and pump_ever_ok and (rpm is not None or pump_bad_since is not None):
+                if not paused and (pump or simulating) and pump_ever_ok and (rpm is not None or pump_bad_since is not None):
                     if rpm is None or rpm <= pump_stopped:
                         # CPU cool -> allow longer (a firmware flash or fan calibration stops the pump briefly).
                         cool = (not simulating) and temp is not None and temp < cool_cpu_c
@@ -2338,7 +2343,7 @@ def main(argv=None):
                     pump_bad_since = None
 
                 # never spun since boot + CPU hot at light load = the cooler really is dead
-                never_spun_hot = ((pump or simulating) and not pump_ever_ok and rpm is not None and rpm <= pump_stopped
+                never_spun_hot = (not paused and (pump or simulating) and not pump_ever_ok and rpm is not None and rpm <= pump_stopped
                                   and temp is not None and temp >= never_spun_c and load is not None and load <= never_spun_load)
                 if never_spun_hot and not never_spun_held:
                     if never_spun_since is None:
@@ -2359,12 +2364,14 @@ def main(argv=None):
                     never_spun_since = None
 
                 if temp_check and not trip and temp is not None:
-                    if temp >= cpu_max:
+                    limit_now = pause_cpu_limit if paused else cpu_max
+                    during = f" during a pause (backstop {pause_cpu_limit:g} C)" if paused else ""
+                    if temp >= limit_now:
                         if hot_since is None:
                             hot_since = mono
-                            log(f"CPU hot: {temp:g} C - watching.", 4)
+                            log(f"CPU hot: {temp:g} C{during} - watching.", 4)
                         elif mono - hot_since >= cpu_hot_s:
-                            protect("cpu", f"CPU at {temp:g} C for {int(mono - hot_since)}s ({pw} {fmt(rpm)} rpm)", delay_s)
+                            protect("cpu", f"CPU at {temp:g} C for {int(mono - hot_since)}s{during} ({pw} {fmt(rpm)} rpm)", delay_s)
                             pump_bad_since = hot_since = None
                             cooldown_until = mono + rearm_s
                     elif hot_since is not None:
@@ -2472,6 +2479,7 @@ def main(argv=None):
                 "dayMaxTemp": day_max_temp,
                 "dayMinPump": day_min_pump,
                 "pausedUntil": to_iso(pause_until_wall) if paused and pause_until_wall else None,
+                "pauseCpuLimit": pause_cpu_limit if paused and temp_check else None,
                 "tripKind": shown["kind"] if shown else None,
                 "tripReason": shown["reason"] if shown else None,
                 "tripId": shown["id"] if shown else None,

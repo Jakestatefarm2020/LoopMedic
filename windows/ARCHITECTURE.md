@@ -129,6 +129,12 @@ ignores everything else in them. Its own "power off now" for the helper (hotter,
    (lower would power off an idle PC at every boot) and the CPU's TjMax from `cpu-limits.json` (105 °C if the
    CPU isn't listed; above TjMax the CPU throttles first, so the trip would never fire).
 
+**Pause** switches off the pump checks only (rules 2, 3 and the never-spun rule): cooler firmware/software
+updates stop the pump on purpose. Rule 4 stays armed at a pause limit: the CPU's Tjmax from `cpu-limits.json`,
+or max(`CpuMaxTempC`, fallback) for an unknown CPU, never below the normal limit, same `CpuHotSeconds`,
+countdown and Cancel (the reason says "during a pause"). `pauseCpuLimit` is in status.json while paused. Every
+timer starts again when a pause starts or ends.
+
 All durations use a monotonic clock (Stopwatch), so a clock change can't delay a trip. A pause request is
 turned into a monotonic deadline when the file is first seen. The deadline is capped at 30 min from the file's
 write time, and files dated more than 5 min in the future are ignored.
@@ -201,7 +207,7 @@ fresh, so it can never stop the watchdog.
 | Worker crash or hang | supervisor (seconds), then the task (1 min / 5 min) |
 | Tray closed or crashed | protection unaffected; the helper uses msg.exe if the tray isn't alive |
 | Clock changes (DST, NTP, user) | monotonic durations |
-| A non-admin user stopping protection | can only write to `control\`. **Pause is the known lever:** any local user can pause for up to 30 min at a time and re-write it. Accepted: the tool assumes the users of the PC aren't hostile to it. It is a safety tool, not a security boundary. |
+| A non-admin user stopping protection | can only write to `control\`. **Pause is the known lever:** any local user can pause the pump checks for up to 30 min at a time and re-write it (the CPU backstop stays on). Accepted: the tool assumes the users of the PC aren't hostile to it. It is a safety tool, not a security boundary. |
 | A malicious `control\` file | only a date is parsed. Size and type limits apply, links are refused (Windows: reparse points; Linux: O_NOFOLLOW). Nothing running as SYSTEM/root writes into `control\`. |
 | Tampering with the program files | admin-only ACL. The SYSTEM task never runs anything a normal user can edit. The ACL is set before any file is copied in, and only on a folder an administrator (or SYSTEM) owns: a standard user who made `C:\ProgramData\LoopMedic` first would own it and could rewrite its permissions later, so the installer moves such a folder (or a link/junction in its place) aside as `LoopMedic.untrusted-<date>` and makes a fresh one, owned by Administrators. Setup and the updater don't read settings from an untrusted folder. Uninstall removes links inside the folder as links first (and a folder that is itself a link as just the link), so it never deletes through one. |
 | A fake or altered update (hijacked account, swapped download) | refused unless signed with the release key, which never leaves the author's PC. The first download from the Releases page is trusted as-is (HTTPS from GitHub). |
