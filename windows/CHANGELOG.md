@@ -26,6 +26,11 @@ LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers 
   hour. "Protecting again" is sent once protection has been fine for 2 minutes (so a crash loop can't send
   the two emails back and forth).
 
+- Fixed: after LoopMedic restarts itself (a crash, a freeze or an update), it remembers that the pump
+  already spun this boot. Before, a pump that died and then a restart meant the normal pump trip didn't come
+  back - the pump was treated as "never spun since boot" (only the CPU trip and the stricter never-spun rule
+  were left). Kept in pump-seen.json, for this boot and this pump sensor only.
+
 ## 2.4.0 — 2026-11-29
 
 - **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and

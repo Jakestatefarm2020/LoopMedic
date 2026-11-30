@@ -42,6 +42,7 @@ this repo. The Linux tray does the same with `LoopMedic-Linux.tar.gz(.sig)` and 
 | `status.json` | worker (atomic replace) | live state for the tray |
 | `loopmedic.log` (+ `.old`) | worker, helper | 1 MB rotation, one old file |
 | `selftest.json` | worker | last monthly self-test |
+| `pump-seen.json` | worker | the pump has spun this boot (boot ID + sensor), survives a restart |
 | `last-poweroff.json` | helper (write-through, before power-off) | "why did my PC turn off" |
 | `health-samples.jsonl`, `health.json` | worker | early-warning samples (60 days) and the learned normal |
 | `flight.json`, `flight-previous.json` | worker (recorder thread, write-through) | power-off log: the last ~5 min of pump / CPU / load, and the previous boot's copy |
@@ -86,6 +87,9 @@ The worker reads only **dates** from `control\` files and ignores everything els
    the supervisor has restarted the watchdog 5 times in an hour (Linux: the service started 5 times in an
    hour, counted in `starts.json`, or the checks themselves keep failing for 30 s). "Protecting again" waits
    until protection has been fine for 120 s.
+   **Pump seen this boot:** the first reading above `PumpStoppedRpm` writes `pump-seen.json` (boot ID + pump
+   sensor ID). After a watchdog restart in the same boot, it counts as "pump has spun", so rule 2 (the normal
+   pump trip) stays armed instead of falling back to the never-spun rules. Another boot or sensor: ignored.
 
 7. **Never spun since boot** (pump ≤ `PumpStoppedRpm` on every reading so far, so rule 2 is held - it could
    be a speed cable on the wrong header): DEGRADED warning (important email). It trips anyway if the CPU

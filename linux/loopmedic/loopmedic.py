@@ -1882,6 +1882,16 @@ def main(argv=None):
     pump_bad_since = hot_since = pump_null_since = temp_null_since = pump_slow_since = never_spun_since = None
     never_spun_held = False   # the guard stopped a never-spun trip this boot
     pump_ever_ok = pump_slow_reported = False
+    # "The pump has spun this boot" survives a service restart (crash, hang, update): pump-seen.json, keyed on the
+    # boot ID and the pump sensor. Without it, after any restart a pump that had already died would be held as
+    # "never spun since boot" and the normal pump trip wouldn't come back.
+    seen_path = os.path.join(a.data_dir, "pump-seen.json")
+    seen_saved = False
+    if not simulating and pump and boot_id:
+        sn = read_json(seen_path)
+        if isinstance(sn, dict) and sn.get("boot") == boot_id and sn.get("sensor") == pump.id:
+            pump_ever_ok = seen_saved = True
+            log(f"{Pw} already spun earlier this boot (before the restart) - the normal {pw} trip is armed.")
     last_heartbeat = time.monotonic()
     cooldown_until = 0.0
     max_temp = min_rpm = max_rpm = None
@@ -2095,6 +2105,12 @@ def main(argv=None):
                 day_min_pump = rpm
             if rpm is not None and rpm > pump_stopped:
                 pump_ever_ok = True
+                if not seen_saved and not simulating and pump and boot_id:
+                    seen_saved = True
+                    try:
+                        write_json_durable(seen_path, {"boot": boot_id, "sensor": pump.id, "at": now_iso()})
+                    except OSError as e:
+                        log(f"Couldn't save pump-seen.json ({e}) - protection is not affected.")
                 if never_spun_guard:
                     never_spun_guard = never_spun_held = False
                     last_off["cleared"] = True

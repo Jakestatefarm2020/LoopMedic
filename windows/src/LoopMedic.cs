@@ -1977,6 +1977,20 @@ namespace LoopMedic
             double? pumpBadSince = null, hotSince = null, pumpNullSince = null, tempNullSince = null, pumpSlowSince = null, neverSpunSince = null;
             bool neverSpunHeld = false;   // the guard stopped a never-spun trip this boot
             bool pumpEverOk = false, pumpSlowReported = false;
+            // "The pump has spun this boot" survives a watchdog restart (crash, hang, update): pump-seen.json, keyed
+            // on the boot ID and the pump sensor. Without it, after any restart a pump that had already died would
+            // be held as "never spun since boot" and the normal pump trip wouldn't come back.
+            string seenPath = Path.Combine(Paths.Root, "pump-seen.json"), seenBoot = CurrentBootId();
+            if (!simulating && pump != null && seenBoot.Length > 0)
+            {
+                var seen = Json.ReadFile(seenPath, 4096);
+                if (seen != null && Json.Str(seen, "boot") == seenBoot && Json.Str(seen, "sensor") == pump.Id)
+                {
+                    pumpEverOk = true;
+                    Log.Write(Pw + " already spun earlier this boot (before the restart) - the normal " + pw + " trip is armed.");
+                }
+            }
+            bool seenSaved = pumpEverOk;
             double lastHeartbeat = Clock.Mono, cooldownUntil = 0, lastCheck = Clock.Mono;
             DateTime lastCheckWall = Clock.Now;
             double? maxTemp = null, minRpm = null, maxRpm = null;
@@ -2114,6 +2128,12 @@ namespace LoopMedic
                 if (rpm.HasValue && rpm.Value > pumpStoppedRpm)
                 {
                     pumpEverOk = true;
+                    if (!seenSaved && !simulating && pump != null && seenBoot.Length > 0)
+                    {
+                        seenSaved = true;
+                        try { Json.WriteAtomic(seenPath, new Dictionary<string, object> { { "boot", seenBoot }, { "sensor", pump.Id }, { "at", Json.Iso(wall) } }); }
+                        catch (Exception e) { Log.Write("Couldn't save pump-seen.json (" + e.Message + ") - protection is not affected."); }
+                    }
                     if (neverSpunGuard)
                     {
                         neverSpunGuard = neverSpunHeld = false;

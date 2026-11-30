@@ -439,6 +439,34 @@ def t_sleep_restarts_trip_timers():
     return p
 
 
+def t_restart_remembers_pump_spun():
+    # The pump spins, the service restarts (same boot), then the pump is dead: the normal pump trip must fire,
+    # not be held as "never spun since boot".
+    r = Rig("seen_restart", temp=70); set_boot(r, "boot-s")
+    r.start(duration=6); r.wait()
+    r.set_pump(0)
+    r.start(duration=24); r.wait()
+    log = r.log(); p = []
+    expect("already spun earlier this boot" in log, "remembered across the restart", p)
+    expect("DRY RUN - trip: pump at 0 rpm" in log, "normal pump trip fired after the restart", p)
+    return p
+
+
+def t_pump_seen_other_boot_ignored():
+    r = Rig("seen_old_boot", temp=70); set_boot(r, "boot-t")
+    r.start(duration=6); r.wait()     # pump spins: pump-seen.json written for boot-t
+    path = os.path.join(r.root, "pump-seen.json")
+    rec = json.load(open(path))
+    rec["boot"] = "an-earlier-boot"   # ...then pretend that was a previous boot
+    w(path, json.dumps(rec))
+    r.set_pump(0)
+    r.start(duration=20); r.wait()
+    log = r.log(); p = []
+    expect("already spun earlier this boot" not in log, "an earlier boot's record doesn't count", p)
+    expect("DRY RUN - trip: pump at 0 rpm" not in log, "never-spun rules apply (no plain pump trip)", p)
+    return p
+
+
 def t_stall_logged():
     r = Rig("stall").start("--simulate-stall", 9, duration=18)
     r.wait(); p = []
