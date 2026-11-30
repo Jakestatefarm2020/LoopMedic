@@ -29,10 +29,18 @@ The tray only goes online when the user clicks the version number in the panel (
 Clicking the version number asks the GitHub API for the latest release of `Jakestatefarm2020/LoopMedic`.
 If it is newer, the tray shows the release notes and, on **Update now**, downloads `LoopMedic.zip` and
 `LoopMedic.zip.sig` to %TEMP% and checks the signature: RSA-3072, PKCS#1 v1.5 over SHA-256, against the
-public key compiled into the tray. Only then does it unzip and start `Update-LoopMedic.ps1` elevated (UAC).
+public keys compiled into the tray. Only then does it unzip and start `Update-LoopMedic.ps1` elevated (UAC).
 That builds the new version, keeps the current `config.json` (adding any new setting with its default)
 and runs the installer. `tools/pack-release.py` signs the packages with the private key, which is never in
 this repo. The Linux tray does the same with `LoopMedic-Linux.tar.gz(.sig)` and pkexec.
+
+**Two keys.** The service, the tray and Linux each carry the main public key and a backup one (fingerprints
+in README.md; the tests check every part carries the same two and that the READMEs publish them). The
+backup's private half is kept offline and is never used unless the main key is lost or leaked: then a
+release is signed with the backup, installs everywhere, and a later release can drop the old key. Without
+it there'd be no trusted way to ship an update at all. `pack-release.py` prints the fingerprint it signs with.
+It also pins the SHA-256 of every bundled third-party file (the LibreHardwareMonitorLib/HidSharp DLLs, the
+PawnIO installer and its license) and refuses to build if one changed or a new one appeared.
 
 **Safe swap (installer, both platforms):** the new program files are copied into `update-new\` and checked
 (SHA-256) while the old watchdog keeps running; the installed ones are copied to `update-previous\`. Only
@@ -226,7 +234,7 @@ fresh, so it can never stop the watchdog.
 | A non-admin user stopping protection | can only write to `control\`. **Pause is the known lever:** any local user can pause the pump checks for up to 30 min at a time and re-write it (the CPU backstop stays on). Accepted: the tool assumes the users of the PC aren't hostile to it. It is a safety tool, not a security boundary. |
 | A malicious `control\` file | only a date is parsed. Size and type limits apply, links are refused (Windows: reparse points; Linux: O_NOFOLLOW). Nothing running as SYSTEM/root writes into `control\`. |
 | Tampering with the program files | admin-only ACL. The SYSTEM task never runs anything a normal user can edit. The ACL is set before any file is copied in, and only on a folder an administrator (or SYSTEM) owns: a standard user who made `C:\ProgramData\LoopMedic` first would own it and could rewrite its permissions later, so the installer moves such a folder (or a link/junction in its place) aside as `LoopMedic.untrusted-<date>` and makes a fresh one, owned by Administrators. Setup and the updater don't read settings from an untrusted folder. Uninstall removes links inside the folder as links first (and a folder that is itself a link as just the link), so it never deletes through one. |
-| A fake or altered update (hijacked account, swapped download) | refused unless signed with the release key, which never leaves the author's PC. The first download from the Releases page is trusted as-is (HTTPS from GitHub). |
+| A fake or altered update (hijacked account, swapped download) | refused unless signed with the main or backup release key; neither ever leaves the author's hands (the backup is offline). The first download from the Releases page is trusted as-is (HTTPS from GitHub). |
 | Sensor noise / bad tach | jump rule; only a *stopped* pump trips |
 | The mail password on disk | admin-only file (the real protection). Also DPAPI-encrypted as soon as it is seen, which stops a copied file from being read elsewhere - but any process on this PC can decrypt it, so an admin (or anything that can read the file) can recover it. Use an app password. Never sent over an unencrypted connection. |
 | Other software running as the user swapping the update in %TEMP% before the admin prompt | the tray hands the files to the INSTALLED `LoopMedic.exe --apply-update` (admin-only folder), which copies them into an admin-only `staging\`, checks the signature again there with its own built-in key, refuses a version not newer than itself (`--allow-downgrade` / `-AllowDowngrade` for deliberate rollbacks; the tray never passes it), refuses zip paths outside the folder, and starts the new `Update-LoopMedic.ps1` from staging with Windows PowerShell's full path and only Windows' module folders. Linux: the same in `/opt/loopmedic/loopmedic.py --apply-update`, staging in `/var/lib/loopmedic/staging` (root, 700). |

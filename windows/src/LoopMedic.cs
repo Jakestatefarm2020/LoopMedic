@@ -2794,6 +2794,9 @@ namespace LoopMedic
     static class ApplyUpdate
     {
         const string KeyModulus = "90PksaPHuTI9JIRU4CFL7dWDKaUDSGOrGCzGP8uwaAW8UqZsEfGJY9aeQY9cI1NcPOrwDWSBJZgkYC3brpgKLwzt1RCtwGS4+cuB/bEsYfFj7y5wUv58k/iXxSwJhYZhrVBhnoU48g/FEL/oZyQrqJsLw139aAW54AxxFS4Q2fehI2nFuTiB6vRvOQILXvW756vnuccAILq1Duxfn+pZpfZq5111pfFopqaJaE1y9nEZ98trjDCgJuXI9WSIS2enYprBs3Wh34tkbjrOV/pPjzHxiuZUD7i+xfS2UhMmUwTQ5ifyL3kmNO7mVnoKxshSen5JhEhhnN5XQCNa3Y3PcGEV+CTrZn4hs1aNp4PX7HZyA1nu6XFOMVn8G5Sy+Meq4YxrvwZuQ1KPpReTIsyCv4gHhOfZJVgiNvHIvmH7L5TywQnYhV5EMc0rt/VJNw+fCOCjAeHdHWUpiaGb5WpAqziWP3ExDppYTjpGo7cmf38wHBxSNomRqOl6WXpjLZnF";
+        // Backup release key (RSA-3072, kept offline). Never used unless the main key is lost or leaked: then a
+        // release signed with this one still installs, and the release after it can drop the old key.
+        const string BackupKeyModulus = "qoY8xV58p7vch/+PdTMyJxKZCqd3N2gsmgRo9NCIJN08aDLwBJbqEGw+v+wfJhXGDBCTQC8rueyzGDYo0pgbpt0niYGlWcVGZ4gelHlJzyr1S77JlwMBWeW9bUPljL4N0LSrGd7FpXaUvaSqeWMntJdxeGMaRBPQ8zRvjvYeR+KoS85Bn/UyJb8do2hKmMG77Kuccy+R6Lk19hizZpxc8vG3NkajmzGqXz4WdnWtan3xqbyCSh53/xzlQLELOFej352bBd+9RAGXZiC16ErR1cgfCdM1VPyl/Ivtu7Iypd3h6GhrQ4zBuJtiAfSU3NO8dvrlImZSIk2okj5qoo+NmWZJGvHAQGDadCSLatQmO7+M4GM5s82He7cCk7jz3Vx5dTBcKYd8hqHmdRGDLlUC22wbawYx1O4GE2Ku72lS6AEAm5aGMiGbnijAd3NrBq5SN/E4iwV/OzKp6qpaOtP8IfCPk5QOtn5RbgCRiK042YYCcU0YWiOkceGAJ69475F5";
         const string KeyExponent = "AQAB";
         const long MaxPackage = 64L * 1024 * 1024;
 
@@ -2912,14 +2915,30 @@ namespace LoopMedic
                 }
         }
 
-        // RSA PKCS#1 v1.5 / SHA-256, the release key built into this exe. testKey (tests only, dry runs only):
-        // a JSON file {"n": base64, "e": base64}.
+        // RSA PKCS#1 v1.5 / SHA-256: signed by the main OR the backup release key built into this exe. testKey
+        // (tests only, dry runs only): a JSON file {"n": base64, "e": base64, "n2": optional second modulus}.
         static bool Verify(byte[] data, byte[] sig, string testKey)
+        {
+            var keys = new List<string[]>();
+            if (testKey == null) { keys.Add(new[] { KeyModulus, KeyExponent }); keys.Add(new[] { BackupKeyModulus, KeyExponent }); }
+            else
+            {
+                try
+                {
+                    var k = Json.ReadFile(testKey, 16 * 1024);
+                    keys.Add(new[] { Json.Str(k, "n"), Json.Str(k, "e") });
+                    if (Json.Str(k, "n2") != null) keys.Add(new[] { Json.Str(k, "n2"), Json.Str(k, "e") });
+                }
+                catch { return false; }
+            }
+            foreach (var key in keys) if (VerifyWith(data, sig, key[0], key[1])) return true;
+            return false;
+        }
+
+        static bool VerifyWith(byte[] data, byte[] sig, string n, string e)
         {
             try
             {
-                string n = KeyModulus, e = KeyExponent;
-                if (testKey != null) { var k = Json.ReadFile(testKey, 16 * 1024); n = Json.Str(k, "n"); e = Json.Str(k, "e"); }
                 using (var rsa = new System.Security.Cryptography.RSACryptoServiceProvider())
                 using (var sha = System.Security.Cryptography.SHA256.Create())
                 {

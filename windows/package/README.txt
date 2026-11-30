@@ -59,7 +59,10 @@ or clears, if its self-test fails, and if it can't protect the PC at all
 
 It doesn't touch your cooler's app (NZXT CAM, iCUE, etc.); that keeps
 working as normal. LoopMedic only READS sensors; it never changes a fan
-or pump speed.
+or pump speed. ("Only reads" means no setting is changed. To read the
+sensors, the PawnIO driver does briefly write the sensor chip's index and
+bank registers - that's how those chips are read, and why monitoring
+tools share a lock so they don't get in each other's way.)
 
 
 --------------------------------------------------------------------------
@@ -207,6 +210,9 @@ version and either says you're up to date or shows what's new with an
 signed by the author (a changed or fake download is refused), then asks
 for admin permission and installs it. Your settings are kept. Nothing
 checks for updates by itself.
+Release signing keys (SHA-256 of the key's modulus) - only these two:
+  main:   D2DD 9D2B 5A05 B6CF E1DE 1FF4 E5D7 B3D9 0F10 8D8C 0394 70A7 F1CD BA84 76E2 D6FC
+  backup: F39B 6717 DC87 ACB9 DBAD 67A7 C362 B5C0 98A3 1F5A 18AD F417 99BE 77DD 295F 872D
 
 TRY IT: right-click the shield > Run test. A blue TEST alarm shows what a
 real trip looks like. Nothing powers off.

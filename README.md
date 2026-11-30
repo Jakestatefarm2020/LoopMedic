@@ -15,6 +15,9 @@ LoopMedic runs quietly from startup and checks your pump (or CPU fan) and the CP
 | the pump / CPU fan is **slower** than usual              | 10 s                      | a warning only                                          |
 
 It only reads sensors: it never changes a fan or pump speed and leaves your cooler's app alone.
+"Only reads" means no setting is ever changed. To read the sensors, though, the driver (PawnIO on Windows,
+the kernel's hwmon drivers on Linux) briefly writes the sensor chip's index and bank registers - that's
+how those chips are read, and why monitoring tools share a lock so they don't get in each other's way.
 
 **Also:** a **power-off log** (the last 5 minutes of pump speed and CPU temperature, shown as graphs
 after a power-off, and a plain verdict if the PC ever went off unexpectedly) · a short **monthly checkup** ·
@@ -37,6 +40,14 @@ From the [Releases](../../releases) page:
 
 **Updating:** click the version number at the top of the tray panel. Nothing checks in the background.
 Releases are signed, and the tray refuses a download whose signature doesn't match.
+
+**Release signing keys** (RSA-3072; fingerprint = SHA-256 of the key's modulus). Updates are accepted only if
+signed by one of these two:
+
+| key | fingerprint |
+|---|---|
+| main   | `D2DD 9D2B 5A05 B6CF E1DE 1FF4 E5D7 B3D9 0F10 8D8C 0394 70A7 F1CD BA84 76E2 D6FC` |
+| backup (kept offline, only used if the main key is ever lost or leaked) | `F39B 6717 DC87 ACB9 DBAD 67A7 C362 B5C0 98A3 1F5A 18AD F417 99BE 77DD 295F 872D` |
 
 <details>
 <summary><b>For developers</b>: repo layout, building, tests</summary>

@@ -71,6 +71,11 @@ LoopMedic for Linux. The Windows version (../windows) keeps the same version num
   load swings by 30+ points - the sensor may be stuck, and the CPU trip relies on it. A pump reading exactly
   the same rpm for 30 minutes is a quiet note in the tray panel only (some coolers report a fixed value).
 
+- Release safety: a second, offline backup release key is built into the service, the tray and Linux, so a
+  new release can still be trusted if the main key is ever lost or leaked. Both key fingerprints are
+  published in the READMEs. The release builder now pins the SHA-256 of every bundled third-party file and
+  refuses a changed one.
+
 ## 2.4.0 — 2026-11-29
 
 - **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and

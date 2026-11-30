@@ -738,22 +738,30 @@ def _make_test_key():
             if all(c % p for p in (3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)) and is_prime(c):
                 return c
     e = 65537
-    while True:
-        p, q = prime(512), prime(512)
-        phi = (p - 1) * (q - 1)
-        if p != q and phi % e:
-            break
-    n = p * q
+
+    def pair():
+        while True:
+            p, q = prime(512), prime(512)
+            phi = (p - 1) * (q - 1)
+            if p != q and phi % e:
+                return p * q, pow(e, -1, phi)
+    # three keys: [0] stands in for the main release key, [1] for the backup one, [2] is a stranger's
+    _TEST_KEYS[:] = [pair() for _ in range(3)]
+    n, d = _TEST_KEYS[0]
     path = os.path.join(BASE, "test-key.json")
-    k = (n.bit_length() + 7) // 8
+    b64 = lambda v: base64.b64encode(v.to_bytes((v.bit_length() + 7) // 8, "big")).decode()
     with open(path, "w") as f:
-        json.dump({"n": base64.b64encode(n.to_bytes(k, "big")).decode(), "e": base64.b64encode(e.to_bytes(3, "big")).decode()}, f)
-    _TEST_KEY = (n, pow(e, -1, phi), path)
+        json.dump({"n": b64(n), "n2": b64(_TEST_KEYS[1][0]), "e": base64.b64encode(e.to_bytes(3, "big")).decode()}, f)
+    _TEST_KEY = (n, d, path)
 
 
-def sign(data):
+_TEST_KEYS = []
+
+
+def sign(data, which=0):
     import hashlib
-    n, d, _ = test_key()
+    test_key()
+    n, d = _TEST_KEYS[which]
     k = (n.bit_length() + 7) // 8
     di = bytes.fromhex("3031300d060960864801650304020105000420") + hashlib.sha256(data).digest()
     em = b"\x00\x01" + b"\xff" * (k - len(di) - 3) + b"\x00" + di
@@ -766,10 +774,22 @@ def repo_version():
 
 
 VERSION_SRC = os.path.join(REPO, "src", "LoopMedic.cs")
+README_FILES = [os.path.join(REPO, "..", "README.md"), os.path.join(REPO, "package", "README.txt")]
+
+
+def release_key_fingerprints():
+    """{part: [SHA-256 of each built-in release key's modulus, spaced hex removed]} for the service and the tray."""
+    import hashlib
+    out = {}
+    for part in ("src/LoopMedic.cs", "tray/LoopMedicTray.cs"):
+        src = open(os.path.join(REPO, part), encoding="utf-8").read()
+        mods = re.findall(r'const string (?:Backup)?KeyModulus = "([^"]+)";', src)
+        out[part] = [hashlib.sha256(base64.b64decode(m)).hexdigest().upper() for m in mods]
+    return out
 VERSION_RE = r'public const string Version = "(\d+\.\d+\.\d+)";'
 
 
-def update_pkg(name, version, extra=None, tamper=False):
+def update_pkg(name, version, extra=None, tamper=False, signer=0):
     """A small signed LoopMedic.zip (the parts --apply-update looks at). Returns (folder, zip, sig)."""
     import zipfile
     d = os.path.join(BASE, name)
@@ -782,7 +802,7 @@ def update_pkg(name, version, extra=None, tamper=False):
             f.writestr(k, v)
     data = open(z, "rb").read()
     with open(z + ".sig", "wb") as f:
-        f.write(sign(data))
+        f.write(sign(data, signer))
     if tamper:                               # changed after signing (e.g. swapped before the admin prompt)
         with zipfile.ZipFile(z, "a") as f:
             f.writestr("LoopMedic/evil.ps1", "Write-Host 'not signed'\n")
@@ -806,6 +826,32 @@ def t_update_newer_accepted():
     expect(rc == 0 and "would run" in out, f"signed newer package: rc {rc}, {out.strip()[-200:]}", p)
     expect(os.path.exists(os.path.join(d, "staging", "x", "LoopMedic", "Update-LoopMedic.ps1")), "unpacked in staging", p)
     expect("-AllowDowngrade" not in out, "no downgrade switch passed on", p)
+    return p
+
+
+def t_update_backup_key_accepted_unknown_key_refused():
+    p = []
+    d, z, sig = update_pkg("upd_backup_key", "9.9.9", signer=1)
+    rc, out = apply_update(d, z, sig)
+    expect(rc == 0, f"signed with the backup key: accepted (rc {rc}, {out.strip()[-160:]})", p)
+    d, z, sig = update_pkg("upd_unknown_key", "9.9.9", signer=2)
+    rc, out = apply_update(d, z, sig)
+    expect(rc == 2 and "signature" in out, f"signed with any other key: refused (rc {rc}, want 2)", p)
+    return p
+
+
+def t_release_keys_match_published_fingerprints():
+    # the built-in keys: two different RSA-3072 keys, and their fingerprints are the ones the READMEs publish
+    import hashlib
+    p = []
+    fps = release_key_fingerprints()
+    expect(fps and all(len(v) == 2 and len(set(v)) == 2 for v in fps.values()), f"main + backup key in each part ({fps})", p)
+    expect(len({tuple(v) for v in fps.values()}) == 1, "every part carries the same two keys", p)
+    for doc in README_FILES:
+        if os.path.exists(doc):
+            text = re.sub(r"\s+", "", open(doc, encoding="utf-8").read()).upper()
+            for fp in next(iter(fps.values())):
+                expect(fp in text, f"{os.path.basename(doc)} publishes {fp[:16]}...", p)
     return p
 
 

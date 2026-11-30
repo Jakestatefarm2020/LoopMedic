@@ -1610,6 +1610,9 @@ namespace LoopMedicTray
         // Public half of the LoopMedic release signing key (RSA-3072). The private half never leaves the author's
         // PC; a release that wasn't signed with it is never installed, even if someone got into the GitHub account.
         const string KeyModulus = "90PksaPHuTI9JIRU4CFL7dWDKaUDSGOrGCzGP8uwaAW8UqZsEfGJY9aeQY9cI1NcPOrwDWSBJZgkYC3brpgKLwzt1RCtwGS4+cuB/bEsYfFj7y5wUv58k/iXxSwJhYZhrVBhnoU48g/FEL/oZyQrqJsLw139aAW54AxxFS4Q2fehI2nFuTiB6vRvOQILXvW756vnuccAILq1Duxfn+pZpfZq5111pfFopqaJaE1y9nEZ98trjDCgJuXI9WSIS2enYprBs3Wh34tkbjrOV/pPjzHxiuZUD7i+xfS2UhMmUwTQ5ifyL3kmNO7mVnoKxshSen5JhEhhnN5XQCNa3Y3PcGEV+CTrZn4hs1aNp4PX7HZyA1nu6XFOMVn8G5Sy+Meq4YxrvwZuQ1KPpReTIsyCv4gHhOfZJVgiNvHIvmH7L5TywQnYhV5EMc0rt/VJNw+fCOCjAeHdHWUpiaGb5WpAqziWP3ExDppYTjpGo7cmf38wHBxSNomRqOl6WXpjLZnF";
+        // Backup release key (RSA-3072, kept offline). Never used unless the main key is lost or leaked: then a
+        // release signed with this one still installs, and the release after it can drop the old key.
+        const string BackupKeyModulus = "qoY8xV58p7vch/+PdTMyJxKZCqd3N2gsmgRo9NCIJN08aDLwBJbqEGw+v+wfJhXGDBCTQC8rueyzGDYo0pgbpt0niYGlWcVGZ4gelHlJzyr1S77JlwMBWeW9bUPljL4N0LSrGd7FpXaUvaSqeWMntJdxeGMaRBPQ8zRvjvYeR+KoS85Bn/UyJb8do2hKmMG77Kuccy+R6Lk19hizZpxc8vG3NkajmzGqXz4WdnWtan3xqbyCSh53/xzlQLELOFej352bBd+9RAGXZiC16ErR1cgfCdM1VPyl/Ivtu7Iypd3h6GhrQ4zBuJtiAfSU3NO8dvrlImZSIk2okj5qoo+NmWZJGvHAQGDadCSLatQmO7+M4GM5s82He7cCk7jz3Vx5dTBcKYd8hqHmdRGDLlUC22wbawYx1O4GE2Ku72lS6AEAm5aGMiGbnijAd3NrBq5SN/E4iwV/OzKp6qpaOtP8IfCPk5QOtn5RbgCRiK042YYCcU0YWiOkceGAJ69475F5";
         const string KeyExponent = "AQAB";
 
         public class Release { public string Version, Notes, PageUrl, ZipUrl, SigUrl; }
@@ -1701,14 +1704,20 @@ namespace LoopMedicTray
             return new[] { zp, sp };
         }
 
+        // signed by the main or the backup release key
         public static bool Verify(byte[] data, byte[] sig)
+        {
+            return VerifyWith(data, sig, KeyModulus) || VerifyWith(data, sig, BackupKeyModulus);
+        }
+
+        static bool VerifyWith(byte[] data, byte[] sig, string modulus)
         {
             try
             {
                 using (var rsa = new RSACryptoServiceProvider())
                 using (var sha = SHA256.Create())
                 {
-                    rsa.ImportParameters(new RSAParameters { Modulus = Convert.FromBase64String(KeyModulus), Exponent = Convert.FromBase64String(KeyExponent) });
+                    rsa.ImportParameters(new RSAParameters { Modulus = Convert.FromBase64String(modulus), Exponent = Convert.FromBase64String(KeyExponent) });
                     return rsa.VerifyHash(sha.ComputeHash(data), CryptoConfig.MapNameToOID("SHA256"), sig);
                 }
             }

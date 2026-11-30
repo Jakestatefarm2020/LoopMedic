@@ -1445,13 +1445,25 @@ KEY_N = int.from_bytes(base64.b64decode(
     "MVn8G5Sy+Meq4YxrvwZuQ1KPpReTIsyCv4gHhOfZJVgiNvHIvmH7L5TywQnYhV5EMc0rt/VJNw+fCOCjAeHdHWUpiaGb5WpAqziWP3ExDppYTjpGo7cmf38wHBxS"
     "NomRqOl6WXpjLZnF"), "big")
 KEY_E = 65537
+# Backup release key (RSA-3072, kept offline). Never used unless the main key is lost or leaked: then a release
+# signed with this one still installs, and the release after it can drop the old key.
+KEY_N_BACKUP = int.from_bytes(base64.b64decode(
+    "qoY8xV58p7vch/+PdTMyJxKZCqd3N2gsmgRo9NCIJN08aDLwBJbqEGw+v+wfJhXGDBCTQC8rueyzGDYo0pgbpt0niYGlWcVGZ4gelHlJzyr1S77JlwMBWeW9bUPljL4N"
+    "0LSrGd7FpXaUvaSqeWMntJdxeGMaRBPQ8zRvjvYeR+KoS85Bn/UyJb8do2hKmMG77Kuccy+R6Lk19hizZpxc8vG3NkajmzGqXz4WdnWtan3xqbyCSh53/xzlQLELOFej"
+    "352bBd+9RAGXZiC16ErR1cgfCdM1VPyl/Ivtu7Iypd3h6GhrQ4zBuJtiAfSU3NO8dvrlImZSIk2okj5qoo+NmWZJGvHAQGDadCSLatQmO7+M4GM5s82He7cCk7jz3Vx5"
+    "dTBcKYd8hqHmdRGDLlUC22wbawYx1O4GE2Ku72lS6AEAm5aGMiGbnijAd3NrBq5SN/E4iwV/OzKp6qpaOtP8IfCPk5QOtn5RbgCRiK042YYCcU0YWiOkceGAJ69475F5"), "big")
+RELEASE_KEYS = [(KEY_N, KEY_E), (KEY_N_BACKUP, KEY_E)]
 SHA256_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
 
 
 def verify_signature(data, sig, key=None):
-    """RSA PKCS#1 v1.5 / SHA-256 check against the built-in release key (standard library only).
-    key = (n, e) is for tests only."""
-    n, e = key or (KEY_N, KEY_E)
+    """RSA PKCS#1 v1.5 / SHA-256 check: signed by the main OR the backup release key (standard library only).
+    key = (n, e) or a list of them is for tests only."""
+    keys = RELEASE_KEYS if key is None else (key if isinstance(key, list) else [key])
+    return any(_verify_with(data, sig, n, e) for n, e in keys)
+
+
+def _verify_with(data, sig, n, e):
     k = (n.bit_length() + 7) // 8
     if len(sig) != k:
         return False
@@ -1526,7 +1538,8 @@ def apply_update(argv):
         if dry and a.test_key:
             with open(a.test_key, encoding="utf-8") as f:
                 k = json.load(f)
-            key = (int.from_bytes(base64.b64decode(k["n"]), "big"), int.from_bytes(base64.b64decode(k["e"]), "big"))
+            e = int.from_bytes(base64.b64decode(k["e"]), "big")
+            key = [(int.from_bytes(base64.b64decode(k[x]), "big"), e) for x in ("n", "n2") if k.get(x)]
         if not verify_signature(data, sig, key):
             return refuse(2, "the package FAILED the signature check in the protected folder - please tell the author")
         x = os.path.join(stage, "x")

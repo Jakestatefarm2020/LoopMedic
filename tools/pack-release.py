@@ -40,6 +40,45 @@ for need in (os.path.join(LHM, "LibreHardwareMonitorLib.dll"), os.path.join(PAWN
     if not os.path.exists(need):
         sys.exit("missing: " + need)
 
+# Third-party files that ship, pinned by SHA-256: a swapped or corrupted DLL / driver installer stops the build
+# instead of going out inside a signed release. Updating LibreHardwareMonitorLib or PawnIO on purpose? Check the
+# new files (PawnIO_setup.exe must carry namazso's valid signature), then put their new hashes here.
+PINNED = {  # LibreHardwareMonitorLib 0.9.6 + its dependencies; HidSharp 2.6.4; PawnIO installer + license
+    "lhm/BlackSharp.Core.dll": "cafb93afcc8d8a367e21f619673d05c06887d8964867fed1371f02ded1cd3e23",
+    "lhm/DiskInfoToolkit.dll": "1acbf51b3c10c51c986cf43021680d34a2e38d9a5ba652bcfa9a1b5f7fc09800",
+    "lhm/HidSharp.dll": "d86690efde30ea9179f669320f39148853793b743a98b531afeaf30598e22f54",
+    "lhm/LibreHardwareMonitorLib.dll": "6ebc194316536ba61af5be24508ad9fcbb2ecc685e716c12e787c79530f66bf0",
+    "lhm/Microsoft.Bcl.AsyncInterfaces.dll": "bda069b17261a50f36b3a79a88b0243d7b9f6508725598adf88d42471977720e",
+    "lhm/Microsoft.Bcl.HashCode.dll": "3a4e851ee5fc0f6182aa5a3d65dc56fcd6979b65334b5c3b92fbdc791457c0ab",
+    "lhm/RAMSPDToolkit-NDD.dll": "b6882354c7c8ec186617e421507743dbfae09c5c1fc24cef76a1d0c0c26651de",
+    "lhm/System.Buffers.dll": "2d78d770c9cb997199154ae8c018b9f1d1efbc86729f7264dde6dbad2a12cac3",
+    "lhm/System.CodeDom.dll": "e9bca8ecab5f02df389ee4b306c32a93d7822b524a6eca90e449e13d4b4283a3",
+    "lhm/System.Collections.Immutable.dll": "8c0f09a8b1fd730da3f3d2c4c831cdd76e3fca6bc588523d8f7eacf16d5a24e9",
+    "lhm/System.Formats.Nrbf.dll": "27514fbffb0776c37ede88ec371310844f7bec55a017627aad60180f268769e4",
+    "lhm/System.IO.Pipelines.dll": "52a813c62932462d8f070f001acd1f264c0766a11a78c6d3c4f81ee3b1d67223",
+    "lhm/System.Memory.dll": "d5e8e4866f9cfa66f7765660f84b210198893e55335487afe5ebda342c0e913d",
+    "lhm/System.Numerics.Vectors.dll": "20c2fa81b8c70d651099d762954f285fd4f942e63b2d7217c145dab8d4b2f4c9",
+    "lhm/System.Reflection.Metadata.dll": "6c1fe5d140f0f21fac0eea7b1d3e3bc2526c0027e857bcf5227af722a9b32a0d",
+    "lhm/System.Resources.Extensions.dll": "c3748f17d2f5209cc795a88ad4946c12c3f6ef73b3015dc92c43f932a342b17c",
+    "lhm/System.Runtime.CompilerServices.Unsafe.dll": "08cbd7278b66f1e68425a82d4b97181a4130d93e3dd91831407aba7212ccdacf",
+    "lhm/System.Security.AccessControl.dll": "ff14c5f628b9a6798d173aefbba0a43d61e66f715108e2576ac0d3dfab9071d0",
+    "lhm/System.Security.Principal.Windows.dll": "b4d8e15adc235d0e858e39b5133e5d00a4baa8c94f4f39e3b5e791b0f9c0c806",
+    "lhm/System.Text.Encodings.Web.dll": "43e6dfb4aa333848be5066dcb3d490afc417d0f896aada2f17b5db5fcbb819fc",
+    "lhm/System.Text.Json.dll": "7a7f2e0b942782739551b37546efc842f53c7fce3a8f0f56ad45a5cf78e2c214",
+    "lhm/System.Threading.AccessControl.dll": "5e3a3902f04f840c0fc1f9c2f249f804f6cfdf7901b2e06778bc2a4603ae4694",
+    "lhm/System.Threading.Tasks.Extensions.dll": "af4e13ef418fd89b432de20cd1dfb7fa10a7179c8dd049c9856316e50c5949ca",
+    "pawnio/LICENSE.txt": "a9413befdb2ed33dda4aeaf29a9848467dcdcaf050847dc4a0f2fad3f803ebed",
+    "pawnio/PawnIO_setup.exe": "1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032",
+}
+
+
+def check_pinned(rel, path):
+    got = hashlib.sha256(open(path, "rb").read()).hexdigest()
+    if rel not in PINNED:
+        problems.append(f"{rel}: not in the pinned list - check it, then add its SHA-256 ({got}) to PINNED")
+    elif got != PINNED[rel]:
+        problems.append(f"{rel}: SHA-256 {got} doesn't match the pinned {PINNED[rel]} - NOT a known-good file")
+
 # ------------------------------------------------------------------ Windows
 WIN_FILES = {  # release path: path in windows/
     "Install.bat": "package/Install.bat", "Uninstall.bat": "package/Uninstall.bat",
@@ -68,10 +107,17 @@ for rel, src in WIN_FILES.items():
     os.makedirs(os.path.dirname(p), exist_ok=True)
     open(p, "wb").write(data)
 shutil.copytree(PAWNIO, os.path.join(wdst, "pawnio"))
+for f in os.listdir(PAWNIO):
+    check_pinned("pawnio/" + f, os.path.join(PAWNIO, f))
 os.makedirs(os.path.join(wdst, "lhm"))
 for f in os.listdir(LHM):
     if f.lower().endswith(".dll") and f.lower() not in LHM_SKIP:
+        check_pinned("lhm/" + f, os.path.join(LHM, f))
         shutil.copy2(os.path.join(LHM, f), os.path.join(wdst, "lhm", f))
+shipped = {"pawnio/" + f for f in os.listdir(PAWNIO)} | {"lhm/" + f for f in os.listdir(LHM)}
+for rel in PINNED:
+    if rel not in shipped:
+        problems.append(f"{rel}: pinned but missing from the package")
 wzip = os.path.join(OUT, "LoopMedic.zip")
 if os.path.exists(wzip):
     os.remove(wzip)
@@ -121,10 +167,14 @@ def pkcs1(data, k):
     return b"\x00\x01" + b"\xff" * (k - len(di) - 3) + b"\x00" + di
 
 
-if os.path.exists(KEY):
+if problems:   # a pinned-file mismatch or private text: never sign what failed a check
+    problems.append("packages NOT signed because of the problems above")
+elif os.path.exists(KEY):
     key = json.load(open(KEY, encoding="utf-8"))
     n, e, d = (int(key[x], 16) for x in ("n", "e", "d"))
     k = (n.bit_length() + 7) // 8
+    fp = hashlib.sha256(n.to_bytes(k, "big")).hexdigest().upper()
+    print("signing with key", " ".join(fp[i:i + 4] for i in range(0, 64, 4)), "- must be one of the fingerprints in README.md")
     for pkg in (wzip, ltgz):
         data = open(pkg, "rb").read()
         sig = pow(int.from_bytes(pkcs1(data, k), "big"), d, n).to_bytes(k, "big")

@@ -94,6 +94,13 @@ LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers 
 - Docs: the mail password note now says plainly what the encryption does and doesn't do: any program on
   this PC can decrypt it, so what really protects it is mail.json's admin-only permissions.
 
+- Release safety: a second, offline backup release key is built into the service, the tray and Linux, so a
+  new release can still be trusted if the main key is ever lost or leaked. Both key fingerprints are
+  published in the READMEs. The release builder now pins the SHA-256 of every bundled third-party file and
+  refuses a changed one.
+- Docs: "only reads sensors" explained - no setting is changed, but the sensor driver does write the chip's
+  index/bank registers to read it.
+
 ## 2.4.0 — 2026-11-29
 
 - **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and
