@@ -67,7 +67,8 @@ says once that it needs a sign-out.
 | `mail.json` | installer (template), you, worker (encrypts the password) | email alert settings; SYSTEM + Administrators only |
 | `control\` (Users: create files, change/delete those files; not the folder itself) | tray only - the worker never writes here | `pause.json` (until), `test.json` (requested), `cancel.json` (at + tripId), `poweroff.json` (at + tripId), `tray.json` (at + version), `health-reset.json` (at), `mail-test.json` (at) |
 
-The worker reads only **dates** from `control\` files and ignores everything else in them. Its own "power off now" for the helper (hotter, faster) goes in `poweroff-now.json` in the admin-only install folder: SYSTEM never writes into a folder users can change, so that write can't be redirected through a link.
+The worker reads only **dates**, the trip ID and the tray's version (plain x.y.z) from `control\` files and
+ignores everything else in them. Its own "power off now" for the helper (hotter, faster) goes in `poweroff-now.json` in the admin-only install folder: SYSTEM never writes into a folder users can change, so that write can't be redirected through a link.
 
 ## Decision rules (every 2 s)
 
@@ -76,10 +77,14 @@ The worker reads only **dates** from `control\` files and ignores everything els
    Drops are accepted at once.
 2. **Pump stopped** (accepted ≤ `PumpStoppedRpm`, and the pump has read above that since start): trip after
    `PumpFailSeconds` (10), or `PumpFailSecondsCool` (60) while the CPU is below `CoolCpuTempC` (60).
+   **Missing readings:** a missing pump reading never *starts* this timer. But once a real reading at or below
+   the stopped line has started it, missing readings count as stopped and can finish the trip (a dying pump
+   that flickers between 0 and no reading must not keep restarting the window). Only a real reading above
+   the stopped line clears it. A pump with no reading at all for 30 s is a DEGRADED warning (not watched).
 3. **Pump slow** (stopped < accepted < `PumpMinRpm`) for 10 s: DEGRADED warning only (event 1040).
-4. **CPU ≥ limit** for `CpuHotSeconds`: trip. The limit comes from config if it is in 1–110 °C, otherwise
-   from `cpu-limits.json` (trip = Tjmax − 5, or Tjmax held 60 s for chips that run at their limit), or a
-   95 °C fallback.
+4. **CPU ≥ limit** for `CpuHotSeconds`: trip. The limit comes from config (kept between 60 °C and the CPU's
+   Tjmax, see the CPU limit note under 9), or, if it is 0 / over 110, from `cpu-limits.json` (trip = Tjmax − 5,
+   or Tjmax held 60 s for chips that run at their limit), or a 95 °C fallback.
 5. **Countdown:** `ShutdownDelaySeconds` (30), or `HotShutdownDelaySeconds` (5) if a pump trip starts with
    the CPU already over its limit. During a countdown, CPU ≥ limit (pump trip) or ≥ limit + 5 (CPU trip),
    held 5 s, cuts the countdown short.
@@ -212,7 +217,8 @@ fresh, so it can never stop the watchdog.
 ## Tests
 
 `tests\run-tests.py` runs the real exe against fake sensors (`--fake-sensors` JSON), in dry-run mode, with the
-Event Log off. It covers 35 scenarios: trips, the jump rule, slow-pump warnings, clock jumps, cancel, hotter =
+Event Log off. It covers 79 scenarios (Linux: 72, same idea, `linux/tests/run-tests.py`; both runners print
+the current count): trips, the jump rule, slow-pump warnings, clock jumps, cancel, hotter =
 faster, pause limits, a sensor vanishing, CPU changes, broken config, missing privilege, self-tests, last
 power-off, temperature-only mode, air cooler mode, supervisor restarts after a crash or a hang, the early
 warning (off by default, a dying pump, a slow decline, a raised curve, a steady pump, still learning, sampling and relearn)
@@ -230,4 +236,5 @@ Tested on the author's own PC (November 2026, real hardware, real forced power-o
 - **CPU too hot:** forced power-off, including the hotter = faster cut about 8 s in.
 - **Pump stopped while the CPU is already hot:** 5 s power-off.
 
-The Linux version has passed its automated tests but hasn't yet run on a real Linux PC.
+The Linux version's automated tests run in WSL with fake sensors; it hasn't yet been tried on a Linux PC with
+real fan sensors and real power-offs.

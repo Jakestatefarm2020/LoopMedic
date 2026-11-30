@@ -2164,8 +2164,6 @@ def main(argv=None):
                 return 0
 
             # --- requests from the tray app
-            # Pause: read once per new request, turned into a monotonic deadline: at most 2 h from when the
-            # request was WRITTEN, never from a future-dated file. Clock changes can't stretch it.
             # A tray of another version than this service (an update replaced the files, but that copy kept running)
             # restarts itself on the new file; logged once per version seen. Only a plain x.y.z reaches the log.
             tr = read_control_json(a.control_dir, "tray.json")
@@ -2178,6 +2176,8 @@ def main(argv=None):
                 elif tv != tray_mismatch_logged:
                     tray_mismatch_logged = tv
                     log(f"Tray app is version {tv}, the service {VERSION} - the tray restarts itself on the new version.")
+            # Pause: read once per new request, turned into a monotonic deadline: at most 30 min from when the
+            # request was WRITTEN, never from a future-dated file. Clock changes can't stretch it.
             pr = read_control(a.control_dir, "pause.json", "until")
             if pr and pr[1] != pause_mtime:
                 pause_mtime = pr[1]
