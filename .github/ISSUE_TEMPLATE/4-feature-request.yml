@@ -1,0 +1,35 @@
+name: Feature request
+description: Suggest an idea for LoopMedic.
+title: "[Idea] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        LoopMedic stays read-only on hardware: it never changes fan, pump, GPU or cooler settings.
+        Ideas that would need it to write to hardware won't be accepted.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+    validations:
+      required: true
+  - type: textarea
+    id: safety
+    attributes:
+      label: Could it cause a missed or false power-off?
+      description: If you've thought about it, say how it stays safe.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Both
+        - Windows
+        - Linux

@@ -1,0 +1,64 @@
+name: Bug report
+description: Something isn't working (setup, tray, email, updates, etc.).
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: LoopMedic version
+      placeholder: "2.4.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: distro
+    attributes:
+      label: Linux distro and desktop (if Linux)
+      placeholder: "CachyOS + KDE Plasma"
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Setup / install
+        - Tray / panel
+        - Email alerts
+        - Updates
+        - Monthly checkup / power-off log
+        - Uninstall
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: |
+        Windows: C:\ProgramData\LoopMedic\loopmedic.log. Linux: `journalctl -u loopmedic -b 0`.
+        Remove anything private, such as email addresses.
+      render: text

@@ -1,0 +1,70 @@
+name: Hardware report
+description: Tell us whether LoopMedic found your pump and CPU sensors. Works and doesn't-work reports both help.
+title: "[Hardware] "
+labels: ["hardware"]
+body:
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - Everything detected and working
+        - Pump not found or reads wrong
+        - CPU temperature not found or reads wrong
+        - Other problem
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: LoopMedic version
+      placeholder: "2.4.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: board
+    attributes:
+      label: Motherboard (make and model)
+      placeholder: "ASUS ROG Strix B650E-F"
+    validations:
+      required: true
+  - type: input
+    id: cpu
+    attributes:
+      label: CPU
+      placeholder: "Ryzen 7 7800X3D"
+    validations:
+      required: true
+  - type: input
+    id: cooler
+    attributes:
+      label: Cooler (make and model)
+      placeholder: "Corsair H150i Elite, or an air cooler"
+    validations:
+      required: true
+  - type: input
+    id: header
+    attributes:
+      label: Which header is the pump tach cable plugged into?
+      placeholder: "AIO_PUMP, CPU_FAN, W_PUMP+, USB only, ..."
+  - type: textarea
+    id: sensors
+    attributes:
+      label: Sensor list from setup
+      description: Copy the fan list setup showed (fastest first), and which one you picked as the pump.
+      render: text
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: Other monitoring or cooler apps running (iCUE, NZXT CAM, Armoury Crate, FanControl, HWiNFO), BIOS fan settings, etc.

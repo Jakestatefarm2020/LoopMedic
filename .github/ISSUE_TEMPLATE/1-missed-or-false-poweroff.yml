@@ -1,0 +1,82 @@
+name: Missed or false power-off
+description: LoopMedic powered off when it shouldn't have, or didn't when it should have.
+title: "[Safety] "
+labels: ["safety"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks. These are the most important reports. Logs make all the difference, so please attach them.
+        If someone could cause this **on purpose** from a standard user account, use the security policy instead.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What happened?
+      options:
+        - It powered off, but the cooler was fine (false power-off)
+        - The cooler failed and it did NOT power off (missed)
+        - It powered off later than it should have
+        - A warning or "not protecting" state that looked wrong
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: LoopMedic version
+      placeholder: "2.4.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: distro
+    attributes:
+      label: Linux distro (if Linux)
+      placeholder: "CachyOS, Ubuntu 24.04, ..."
+  - type: input
+    id: hardware
+    attributes:
+      label: CPU, motherboard and cooler
+      placeholder: "Ryzen 7 7800X3D, MSI B650 Tomahawk, Arctic Liquid Freezer III 360"
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options:
+        - AIO / liquid (pump watched)
+        - Air cooler (CPU temperature only)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What were you doing, and what happened?
+      description: Gaming, rendering, idle, waking from sleep, updating cooler software, etc.
+    validations:
+      required: true
+  - type: textarea
+    id: verdict
+    attributes:
+      label: Unexpected-shutdown verdict or power-off email (if any)
+      description: Paste what the tray or email said.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Windows: the last ~100 lines of C:\ProgramData\LoopMedic\loopmedic.log, and if there was a power-off, flight-previous.json from the same folder (the recording of the minutes before it).
+        Linux: `journalctl -u loopmedic -b -1` (previous boot) or `-b 0` (this boot), and if there was a power-off, /var/lib/loopmedic/flight-previous.json.
+        Remove anything private, such as email addresses.
+      render: text
+    validations:
+      required: true
