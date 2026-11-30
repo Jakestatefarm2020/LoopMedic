@@ -2,7 +2,11 @@
 
 LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers and rules.
 
-## Unreleased
+## 2.4.1 — 2026-11-30
+
+Safety and security fixes from an independent review. **Please read if you use email alerts:** with
+"Security": "none", LoopMedic no longer sends your username and password (they would go unencrypted). If your
+mail server needs a login, switch mail.json to port 587 with "Security": "starttls".
 
 - Fixed: a Cancel (or "Shut down now") request now only counts for the trip it was pressed for. Each trip
   gets a random ID that the tray pop-up sends back, and a request dated in the future is ignored. Before,

@@ -56,7 +56,7 @@ import time
 from datetime import datetime, timedelta
 from email.message import EmailMessage
 
-VERSION = "2.4.0"
+VERSION = "2.4.1"
 GPU_CHIPS = {"amdgpu", "radeon", "nouveau", "nvidia", "i915", "xe"}
 CPU_CHIPS = ("k10temp", "zenpower", "coretemp")
 TIMER_UNIT = "loopmedic-poweroff"
@@ -2211,7 +2211,7 @@ def main(argv=None):
             tat = parse_when(tr[0].get("at")) if tr else None
             if tat is not None and abs((now - tat).total_seconds()) < 15:
                 tv = tr[0].get("version")
-                tv = "older than 2.5" if tv is None else (tv if isinstance(tv, str) and re.fullmatch(r"\d{1,4}\.\d{1,4}\.\d{1,4}", tv) else "unknown")
+                tv = "older than 2.4.1" if tv is None else (tv if isinstance(tv, str) and re.fullmatch(r"\d{1,4}\.\d{1,4}\.\d{1,4}", tv) else "unknown")
                 if tv == VERSION:
                     tray_mismatch_logged = None
                 elif tv != tray_mismatch_logged:

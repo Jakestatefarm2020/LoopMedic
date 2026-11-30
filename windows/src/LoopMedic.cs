@@ -35,7 +35,7 @@ using System.Web.Script.Serialization;
 [assembly: AssemblyDescription("LoopMedic watchdog - powers the PC off if the AIO pump stops or the CPU overheats")]
 [assembly: AssemblyCompany("Jake")]
 [assembly: AssemblyCopyright("(c) 2026 Jake")]
-[assembly: AssemblyVersion("2.4.0.0")]
+[assembly: AssemblyVersion("2.4.1.0")]
 
 namespace LoopMedic
 {
@@ -112,7 +112,7 @@ namespace LoopMedic
 
     static class Program
     {
-        public const string Version = "2.4.0";
+        public const string Version = "2.4.1";
         public static Options Opt;
 
         static int Main(string[] args)
@@ -312,7 +312,7 @@ namespace LoopMedic
                 var fi = new FileInfo(p);
                 if (!fi.Exists || fi.Length > 4096 || (fi.Attributes & FileAttributes.ReparsePoint) != 0) return null;
                 string v = Json.Str(Json.ReadFile(p, 4096), "version");
-                if (v == null) return "older than 2.5";
+                if (v == null) return "older than 2.4.1";
                 return Regex.IsMatch(v, "^[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4}$") ? v : "unknown";
             }
             catch { return null; }

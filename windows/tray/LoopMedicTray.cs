@@ -27,7 +27,7 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyCompany("Jake")]
 [assembly: System.Reflection.AssemblyProduct("LoopMedic")]
 [assembly: System.Reflection.AssemblyCopyright("(c) 2026 Jake")]
-[assembly: System.Reflection.AssemblyVersion("2.4.0.0")]
+[assembly: System.Reflection.AssemblyVersion("2.4.1.0")]
 
 namespace LoopMedicTray
 {
