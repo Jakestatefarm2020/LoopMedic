@@ -48,7 +48,7 @@ this repo. The Linux tray does the same with `LoopMedic-Linux.tar.gz(.sig)` and 
 | `checkup-period.json`, `checkups.json` | worker | monthly checkup: running totals for this period, and the saved reports |
 | `not-protecting-mail.json`, `last-error.json` | worker | "NOT PROTECTING" email sent this boot; the last start-up error (logged once an hour) |
 | `mail.json` | installer (template), you, worker (encrypts the password) | email alert settings; SYSTEM + Administrators only |
-| `control\` (Users: Modify) | tray | `pause.json` (until), `test.json` (requested), `cancel.json` (at), `poweroff.json` (at), `tray.json` (at), `health-reset.json` (at), `mail-test.json` (at) |
+| `control\` (Users: Modify) | tray | `pause.json` (until), `test.json` (requested), `cancel.json` (at + tripId), `poweroff.json` (at + tripId), `tray.json` (at), `health-reset.json` (at), `mail-test.json` (at) |
 
 The worker reads only **dates** from `control\` files and ignores everything else in them.
 
@@ -67,6 +67,9 @@ The worker reads only **dates** from `control\` files and ignores everything els
    the CPU already over its limit. During a countdown, CPU ≥ limit (pump trip) or ≥ limit + 5 (CPU trip),
    held 5 s, cuts the countdown short.
 6. Grace: no trips in the first `StartupGraceSeconds` (20), or for `RearmSeconds` (120) after a cancel.
+   A cancel or "power off now" counts only if it names the running trip (`tripId` in status.json, a random ID
+   per trip that the tray pop-up echoes back) and isn't dated more than 5 s ahead. The worker and the power-off
+   helper both check this, so a stale or future-dated `cancel.json` can't cancel a later trip.
 
 7. **Never spun since boot** (pump ≤ `PumpStoppedRpm` on every reading so far, so rule 2 is held - it could
    be a speed cable on the wrong header): DEGRADED warning (important email). It trips anyway if the CPU

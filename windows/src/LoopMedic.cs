@@ -48,7 +48,7 @@ namespace LoopMedic
         public string Package, Signature, TestKey;   // --apply-update
         public int Duration, SimulateStall, SimulateHealthy, Delay = 30, CrashAfter, HangAfter, Parent;
         public double SimulatePump = -1, SelfTestIntervalHours = 24 * 30, SelfTestMinUptime = 600, CheckupMinDays = Checkup.MinDays;
-        public string FakeSensors, TripStarted, Reason = "", Kind = "pump";
+        public string FakeSensors, TripStarted, TripId, Reason = "", Kind = "pump";
         public List<string> PassThrough = new List<string>();   // what the supervisor hands to the worker
 
         public static Options Parse(string[] a)
@@ -90,6 +90,7 @@ namespace LoopMedic
                     case "--checkup-min-days": o.CheckupMinDays = ParseDouble(next(), o.CheckupMinDays); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--delay": o.Delay = ParseInt(next()); pass = false; break;
                     case "--trip-started": o.TripStarted = next(); pass = false; break;
+                    case "--trip-id": o.TripId = next(); pass = false; break;
                     case "--reason": o.Reason = next(); pass = false; break;
                     case "--kind": o.Kind = next(); pass = false; break;
                     default: pass = false; break;
@@ -295,6 +296,24 @@ namespace LoopMedic
             catch { return null; }
         }
         public static DateTime? Read(string name, string field) { DateTime w; return Read(name, field, out w); }
+        // Cancel / "power off now" count only for the trip they name (the tripId the tray copied from status.json),
+        // and never when dated more than 5 s ahead. Without this, a request dated in the future (a clock that was
+        // ahead when Cancel was pressed, a time change, or a hand-made file) would cancel later, real trips.
+        public static bool ForTrip(string name, string tripId)
+        {
+            if (string.IsNullOrEmpty(tripId)) return false;
+            string p = Path.Combine(Paths.Control, name);
+            try
+            {
+                var fi = new FileInfo(p);
+                if (!fi.Exists || fi.Length > 4096 || (fi.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+                var d = Json.ReadFile(p, 4096);
+                if (d == null || Json.Str(d, "tripId") != tripId) return false;
+                DateTime? at = Json.Date(d, "at");
+                return at.HasValue && at.Value.ToUniversalTime() <= Clock.Now.ToUniversalTime().AddSeconds(5);
+            }
+            catch { return false; }
+        }
         // control\ is where the tray app checks in and drops requests. If it's missing (deleted, or a hand-made
         // install folder), recreate it with the installer's permission: Users may modify. Without it the tray
         // can't check in, and every trip would also show the plain msg.exe fallback box.
@@ -321,6 +340,15 @@ namespace LoopMedic
             {
                 Directory.CreateDirectory(Paths.Control);
                 File.WriteAllText(Path.Combine(Paths.Control, name), "{\"" + field + "\":\"" + Json.Iso(value) + "\"}");
+            }
+            catch { }
+        }
+        public static void WriteForTrip(string name, DateTime at, string tripId)
+        {
+            try
+            {
+                Directory.CreateDirectory(Paths.Control);
+                File.WriteAllText(Path.Combine(Paths.Control, name), Json.Ser.Serialize(new Dictionary<string, object> { { "at", Json.Iso(at) }, { "tripId", tripId } }));
             }
             catch { }
         }
@@ -1594,7 +1622,7 @@ namespace LoopMedic
     // ------------------------------------------------------------------ the watchdog
     class Trip
     {
-        public string Kind, Reason;
+        public string Kind, Reason, Id;   // Id: random per trip; cancel / power-off-now requests must name it
         public DateTime StartedWall;
         public double StartedMono, DeadlineMono;
         public int Delay;
@@ -1933,7 +1961,7 @@ namespace LoopMedic
             DateTime day = Clock.Now.Date;
             double? dayMaxTemp = null, dayMinPump = null;
             Trip trip = null;
-            DateTime lastTestHandled = Clock.Now, lastCancelHandled = Clock.Now;
+            DateTime lastTestHandled = Clock.Now;
             bool wasPaused = false, stallSimDone = false;
             double pauseEndMono = 0; DateTime pauseFileWritten = DateTime.MinValue; DateTime? pauseUntilWall = null;
             string lastDegradedText = "", lastDegradedMail = "";
@@ -2074,10 +2102,8 @@ namespace LoopMedic
                     trip = Protect("test", "TEST - simulated " + pw + " failure (nothing will power off)", delaySeconds, now, wall);
                 }
 
-                DateTime? cancelAt = Control.Read("cancel.json", "at");
-                if (trip != null && cancelAt.HasValue && cancelAt.Value > lastCancelHandled && cancelAt.Value >= trip.StartedWall.AddSeconds(-1))
+                if (trip != null && Control.ForTrip("cancel.json", trip.Id))
                 {
-                    lastCancelHandled = cancelAt.Value;
                     if (trip.Kind != "test" && !o.DryRun) Run("shutdown.exe", "/a");   // also stop the backup shutdown
                     Log.Write("Power-off CANCELLED from the tray pop-up (" + trip.Reason + "). Re-arming in " + F(rearmSeconds) + "s.");
                     if (trip.Kind != "test")
@@ -2105,7 +2131,7 @@ namespace LoopMedic
                         {
                             trip.HotFastSent = true;
                             Log.Write("CPU at " + F(temp) + " C during the countdown - powering off now (hotter, faster).");
-                            Control.Write("poweroff.json", "at", wall);
+                            Control.WriteForTrip("poweroff.json", wall, trip.Id);
                         }
                     }
                     else trip.HotSince = null;
@@ -2245,7 +2271,7 @@ namespace LoopMedic
                 // ---- monthly self-test: the whole power-off path in dry-run mode (nothing turns off) ----
                 if (selfTestProc == null && now >= nextSelfTestMono && trip == null && !paused && now - started >= o.SelfTestMinUptime)
                 {
-                    selfTestProc = StartHelper("selftest", "monthly self-test", 2, wall, true, true);
+                    selfTestProc = StartHelper("selftest", "monthly self-test", 2, wall, true, true, null);
                     selfTestStarted = now;
                     if (selfTestProc == null) { FinishSelfTest(false, "the power-off helper wouldn't start", out selfTestProblem); nextSelfTestMono = now + 24 * 3600; }
                 }
@@ -2354,7 +2380,7 @@ namespace LoopMedic
                     { "pumpMinRpm", pumpMinRpm }, { "pumpStoppedRpm", pumpStoppedRpm }, { "cpuMaxTemp", tempCheckOn ? cpuMaxTempC : 0 },
                     { "dayMaxTemp", dayMaxTemp }, { "dayMinPump", dayMinPump },
                     { "pausedUntil", paused && pauseUntilWall.HasValue ? Json.Iso(pauseUntilWall.Value) : null },
-                    { "tripKind", trip != null ? trip.Kind : null }, { "tripReason", trip != null ? trip.Reason : null },
+                    { "tripKind", trip != null ? trip.Kind : null }, { "tripReason", trip != null ? trip.Reason : null }, { "tripId", trip != null ? trip.Id : null },
                     { "tripDeadline", trip != null ? Json.Iso(wall.AddSeconds(trip.DeadlineMono - now)) : null },
                     { "lastPowerOff", lastOffStatus },
                     // power-off log: the tray shows it for a day after the shutdown ("View log")
@@ -2430,10 +2456,11 @@ namespace LoopMedic
             try { var p = Process.GetProcessById(pid); return !p.HasExited; } catch { return false; }
         }
 
-        static Process StartHelper(string kind, string reason, int delay, DateTime startedWall, bool dry, bool selfTest)
+        static Process StartHelper(string kind, string reason, int delay, DateTime startedWall, bool dry, bool selfTest, string tripId)
         {
             var args = new List<string> { "--poweroff", "--kind", kind, "--delay", delay.ToString(CultureInfo.InvariantCulture),
                                           "--trip-started", Json.Iso(startedWall), "--reason", reason, "--root", Paths.Root };
+            if (!string.IsNullOrEmpty(tripId)) { args.Add("--trip-id"); args.Add(tripId); }
             if (dry) args.Add("--dry-run");
             if (selfTest) args.Add("--self-test");
             if (opt.FakeSensors != null) { args.Add("--fake-sensors"); args.Add(opt.FakeSensors); }
@@ -2448,7 +2475,8 @@ namespace LoopMedic
 
         static Trip Protect(string kind, string reason, int delay, double now, DateTime wall)
         {
-            var t = new Trip { Kind = kind, Reason = reason, StartedWall = wall, StartedMono = now, DeadlineMono = now + delay, Delay = delay };
+            var t = new Trip { Kind = kind, Reason = reason, StartedWall = wall, StartedMono = now, DeadlineMono = now + delay, Delay = delay,
+                               Id = Guid.NewGuid().ToString("N").Substring(0, 16) };
             bool dry = opt.DryRun || kind == "test";
             if (dry) Log.Write((kind == "test" ? "TEST" : "DRY RUN") + " - trip: " + reason + " - would power off in " + delay + "s (power-off helper runs in dry-run mode)");
             else Log.Write("TRIPPED: " + reason + " - powering off in " + delay + "s unless cancelled.");
@@ -2459,7 +2487,7 @@ namespace LoopMedic
             }
 
             // The countdown + forced power-off run in their own process (keeps going even if this loop stalls).
-            StartHelper(kind, reason, delay, wall, dry, false);
+            StartHelper(kind, reason, delay, wall, dry, false, t.Id);
             if (kind != "test")
             {
                 // all of this AFTER the power-off has started: the saves happen on the recorder's thread, the email
@@ -2669,10 +2697,8 @@ namespace LoopMedic
             bool nowPressed = false;
             while (sw.Elapsed.TotalSeconds < o.Delay && !o.SelfTestRun)
             {
-                DateTime? c = Control.Read("cancel.json", "at");
-                if (c.HasValue && c.Value >= started.AddSeconds(-1)) { Log.Write("cancelled from the tray - not powering off.", p); return 0; }
-                DateTime? n = Control.Read("poweroff.json", "at");
-                if (n.HasValue && n.Value >= started.AddSeconds(-1)) { Log.Write("\"Power off now\" requested.", p); nowPressed = true; break; }
+                if (Control.ForTrip("cancel.json", o.TripId)) { Log.Write("cancelled from the tray - not powering off.", p); return 0; }
+                if (Control.ForTrip("poweroff.json", o.TripId)) { Log.Write("\"Power off now\" requested.", p); nowPressed = true; break; }
                 Thread.Sleep(250);
             }
             if (o.SelfTestRun) Thread.Sleep(TimeSpan.FromSeconds(Math.Min(o.Delay, 5)));

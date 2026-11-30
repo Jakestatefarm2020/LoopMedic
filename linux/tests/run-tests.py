@@ -129,10 +129,10 @@ class Rig:
         except OSError:
             return ""
 
-    def control(self, name, field, when, mtime=None):
+    def control(self, name, field, when, mtime=None, **extra):
         p = os.path.join(self.root, "control", name)
         with open(p, "w") as f:
-            json.dump({field: when.astimezone().isoformat()}, f)
+            json.dump({field: when.astimezone().isoformat(), **extra}, f)
         if mtime is not None:
             os.utime(p, (mtime.timestamp(), mtime.timestamp()))
 
@@ -235,11 +235,12 @@ def t_slow_pump_warns_only():
 def t_cancel():
     r = Rig("cancel", temp=70).start(duration=26)
     time.sleep(5); r.set_pump(0)
-    time.sleep(9); s1 = r.status()["state"]
-    r.control("cancel.json", "at", datetime.now())
+    time.sleep(9); st = r.status(); s1 = st["state"]
+    r.control("cancel.json", "at", datetime.now(), tripId=st.get("tripId"))
     time.sleep(3); s2 = r.status()["state"]
     r.wait(); log = r.log(); p = []
     expect(s1 == "TRIPPED", f"before cancel: {s1}", p)
+    expect(bool(st.get("tripId")), "status.json names the trip (tripId)", p)
     expect(s2 != "TRIPPED", f"after cancel: {s2}", p)
     expect("WOULD POWER OFF NOW" not in log, "cancelled trip must not reach power-off", p)
     return p
@@ -248,9 +249,39 @@ def t_cancel():
 def t_poweroff_now():
     r = Rig("poweroff_now", temp=70).start(duration=20)
     time.sleep(5); r.set_pump(0)
-    time.sleep(9); r.control("poweroff.json", "at", datetime.now())
+    time.sleep(9); r.control("poweroff.json", "at", datetime.now(), tripId=r.status().get("tripId"))
     r.wait(); p = []
     expect('would power off now ("Shut down now" pressed)' in r.log(), "power off now honoured", p)
+    return p
+
+
+def t_cancel_dated_in_future_ignored():
+    # A cancel.json dated an hour ahead (clock was ahead when Cancel was pressed, or a hand-made file) is
+    # already there before the trip. It must not cancel the trip.
+    r = Rig("cancel_future", temp=70)
+    r.control("cancel.json", "at", datetime.now() + timedelta(hours=1))
+    r.start(duration=48)
+    time.sleep(5); r.set_pump(0)
+    time.sleep(9); st = r.status()
+    r.control("cancel.json", "at", datetime.now() + timedelta(hours=1), tripId=st.get("tripId"))   # right trip, but from the future
+    r.wait(); log = r.log(); p = []
+    expect(st["state"] == "TRIPPED", f"tripped: {st['state']}", p)
+    expect("CANCELLED" not in log, "future-dated cancel ignored", p)
+    expect("WOULD POWER OFF NOW" in log, "trip reached power-off", p)
+    return p
+
+
+def t_cancel_for_another_trip_ignored():
+    r = Rig("cancel_other", temp=70).start(duration=48)
+    time.sleep(5); r.set_pump(0)
+    time.sleep(9); st = r.status()
+    r.control("cancel.json", "at", datetime.now(), tripId="0123456789abcdef")
+    r.control("poweroff.json", "at", datetime.now(), tripId="0123456789abcdef")
+    r.wait(); log = r.log(); p = []
+    expect(st["state"] == "TRIPPED", f"tripped: {st['state']}", p)
+    expect("CANCELLED" not in log, "cancel naming another trip ignored", p)
+    expect('"Shut down now" pressed' not in log, "power-off-now naming another trip ignored", p)
+    expect("WOULD POWER OFF NOW" in log, "trip reached power-off on its own", p)
     return p
 
 

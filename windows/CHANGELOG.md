@@ -2,6 +2,13 @@
 
 LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers and rules.
 
+## Unreleased
+
+- Fixed: a Cancel (or "Shut down now") request now only counts for the trip it was pressed for. Each trip
+  gets a random ID that the tray pop-up sends back, and a request dated in the future is ignored. Before,
+  a cancel file dated ahead of the clock (for example Cancel pressed while the clock was wrong, then the
+  clock was corrected) could cancel the next real power-off.
+
 ## 2.4.0 — 2026-11-29
 
 - **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and

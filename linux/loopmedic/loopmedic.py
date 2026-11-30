@@ -209,9 +209,9 @@ def write_status(path, st):
         pass
 
 
-def read_control(ctl_dir, name, field):
-    """(date, file write time) from a small JSON request file, or None.
-    The control folder is user-writable: no symlinks, regular files only, max 4 KB, dates only."""
+def read_control_json(ctl_dir, name):
+    """(dict, stat) from a small JSON request file, or None.
+    The control folder is user-writable: no symlinks, regular files only, max 4 KB."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(os.path.join(ctl_dir, name), flags)
@@ -228,12 +228,31 @@ def read_control(ctl_dir, name, field):
         os.close(fd)
     try:
         j = json.loads(data.decode("utf-8-sig"))
-        val = parse_when(j.get(field)) if isinstance(j, dict) else None
     except (ValueError, UnicodeDecodeError):
         return None
+    return (j, st) if isinstance(j, dict) else None
+
+
+def read_control(ctl_dir, name, field):
+    """(date, file write time) from a small JSON request file, or None. Dates only."""
+    r = read_control_json(ctl_dir, name)
+    val = parse_when(r[0].get(field)) if r else None
     if val is None:
         return None
-    return val, datetime.fromtimestamp(st.st_mtime)
+    return val, datetime.fromtimestamp(r[1].st_mtime)
+
+
+def control_for_trip(ctl_dir, name, trip_id):
+    """True if cancel.json / poweroff.json names this trip (the tripId the tray copied from status.json) and
+    isn't dated more than 5 s ahead. Without this, a request dated in the future (a clock that was ahead when
+    Cancel was pressed, a time change, or a hand-made file) would cancel later, real trips."""
+    if not trip_id:
+        return False
+    r = read_control_json(ctl_dir, name)
+    if not r or r[0].get("tripId") != trip_id:
+        return False
+    at = parse_when(r[0].get("at"))
+    return at is not None and at <= datetime.now() + timedelta(seconds=5)
 
 
 def read_control_date(ctl_dir, name, field):
@@ -1837,7 +1856,7 @@ def main(argv=None):
     day = datetime.now().date()
     day_max_temp = day_min_pump = None
     trip = None                       # dict: kind, reason, started (wall), deadline_mono, hot_since, hot_sent
-    last_test = last_cancel = last_poweroff = datetime.now()
+    last_test = datetime.now()
     was_paused = False
     pause_end_mono, pause_mtime, pause_until_wall = 0.0, None, None
     last_degraded = last_degraded_mail = ""
@@ -1897,7 +1916,8 @@ def main(argv=None):
     def protect(kind, reason, delay):
         nonlocal trip
         trip = {"kind": kind, "reason": reason, "started": datetime.now(), "deadline_mono": time.monotonic() + delay,
-                "hot_since": None, "hot_sent": False}
+                "hot_since": None, "hot_sent": False, "now_sent": False,
+                "id": os.urandom(8).hex()}   # random per trip; cancel / power-off-now requests must name it
         dry = a.dry_run or kind == "test"
         if kind == "test":
             log(f"TEST - trip: {reason} - would power off in {delay}s (power-off runs in dry-run mode)", 6)
@@ -2049,9 +2069,7 @@ def main(argv=None):
                 last_test = t
                 protect("test", f"TEST - simulated {pw} failure (nothing will power off)", delay_s)
 
-            c = read_control_date(a.control_dir, "cancel.json", "at")
-            if trip and c and c > last_cancel and c >= trip["started"] - timedelta(seconds=1):
-                last_cancel = c
+            if trip and control_for_trip(a.control_dir, "cancel.json", trip["id"]):
                 power.cancel()
                 log(f"Power-off CANCELLED from the tray pop-up ({trip['reason']}). Re-arming in {rearm_s:g}s.", 5 if trip["kind"] != "test" else None)
                 if trip["kind"] != "test":
@@ -2064,9 +2082,8 @@ def main(argv=None):
                 trip = None
                 cooldown_until = mono + rearm_s
 
-            p = read_control_date(a.control_dir, "poweroff.json", "at")
-            if trip and p and p > last_poweroff and p >= trip["started"] - timedelta(seconds=1):
-                last_poweroff = p
+            if trip and not trip["now_sent"] and control_for_trip(a.control_dir, "poweroff.json", trip["id"]):
+                trip["now_sent"] = True
                 if trip["kind"] == "test":
                     log("Test pop-up: 'Shut down now' pressed - test only, nothing happens.")
                 else:
@@ -2299,6 +2316,7 @@ def main(argv=None):
                 "pausedUntil": to_iso(pause_until_wall) if paused and pause_until_wall else None,
                 "tripKind": trip["kind"] if trip else None,
                 "tripReason": trip["reason"] if trip else None,
+                "tripId": trip["id"] if trip else None,
                 "tripDeadline": to_iso(now + timedelta(seconds=trip["deadline_mono"] - mono)) if trip else None,
                 "lastPowerOff": lo,
                 "selfTest": {"at": selftest.get("at"), "ok": bool(selftest.get("ok"))} if selftest else None,

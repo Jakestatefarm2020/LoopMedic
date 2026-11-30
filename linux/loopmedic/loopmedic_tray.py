@@ -252,7 +252,7 @@ class Status:
         self.selftest_at, self.selftest_ok = None, None
         self.day_max_temp = self.day_min_pump = None
         self.paused_until = self.trip_deadline = None
-        self.trip_kind = self.trip_reason = None
+        self.trip_kind = self.trip_reason = self.trip_id = None
         self.cpu_name = ""
         self.mail_on = self.early_on = False
         self.health_id = self.health_text = None   # early warning: a notification only, never drawn in the panel
@@ -303,6 +303,7 @@ class Status:
         st.paused_until = parse_when(d.get("pausedUntil"))
         st.trip_deadline = parse_when(d.get("tripDeadline"))
         st.trip_kind, st.trip_reason = d.get("tripKind"), d.get("tripReason")
+        st.trip_id = d.get("tripId") if isinstance(d.get("tripId"), str) else None
         st.cpu_name = str(d.get("cpuName") or "")
         st.mail_on = d.get("mail") is True
         st.early_on = d.get("earlyWarning") is True
@@ -1182,6 +1183,7 @@ class TripPopup(QWidget, Clickable):
         Clickable.__init__(self)
         self.app = app
         self.is_test = st.trip_kind == "test" or st.state == "TEST"
+        self.trip_id = st.trip_id   # the trip this pop-up was opened for; its buttons act on this trip only
         what = st.cooler_title.upper()
         self.title = f"TEST: SIMULATED {what} FAILURE" if self.is_test else (
             "CPU TEMPERATURE LIMIT REACHED" if st.trip_kind == "cpu" else f"{what} FAILURE DETECTED")
@@ -1277,17 +1279,17 @@ class TripPopup(QWidget, Clickable):
 
     def close_test(self):
         self.acted = True
-        self.app.cancel(True)
+        self.app.cancel(True, self.trip_id)
         self.close()
 
     def shutdown_now(self):
         self.acted = True
-        self.app.shutdown_now()
+        self.app.shutdown_now(self.trip_id)
         self.update()
 
     def cancel(self):
         self.acted = True
-        self.app.cancel(False)
+        self.app.cancel(False, self.trip_id)
         self.close()
 
 
@@ -1508,8 +1510,9 @@ class TrayApp:
             self.gpu.read_soon()
 
         tripping = st.state in ("TRIPPED", "TEST") and st.trip_deadline is not None
-        if tripping and st.trip_deadline != self.popup_deadline:
-            self.popup_deadline = st.trip_deadline
+        trip_key = (st.trip_id or st.trip_deadline) if tripping else None
+        if tripping and trip_key != self.popup_deadline:   # a new trip (say a real one right after a test): new pop-up
+            self.popup_deadline = trip_key
             self.show_popup(st)
         if not tripping and self.popup and self.popup.isVisible() and not self.popup.is_test:
             self.popup.close()   # cancelled elsewhere (or test over)
@@ -1749,12 +1752,16 @@ class TrayApp:
         QApplication.beep()
 
     # ---- actions
-    def write_control(self, name, field, value, show_error):
+    def write_control(self, name, field, value, show_error, trip_id=None):
+        """trip_id: cancel / power-off-now name the trip they're for (from status.json); the service ignores any other."""
         try:
             path = os.path.join(self.a.control, name)
             tmp = path + ".tmp"
+            doc = {field: value.astimezone().isoformat()}
+            if trip_id is not None:
+                doc["tripId"] = trip_id
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({field: value.astimezone().isoformat()}, f)
+                json.dump(doc, f)
             os.replace(tmp, path)
             return True
         except OSError:
@@ -1783,14 +1790,14 @@ class TrayApp:
         except OSError:
             pass
 
-    def cancel(self, is_test):
-        self.write_control("cancel.json", "at", datetime.now(), True)
+    def cancel(self, is_test, trip_id):
+        self.write_control("cancel.json", "at", datetime.now(), True, trip_id or "")
         self.balloon("Test finished. In a real trip the PC would have powered off." if is_test else
                      "Power-off cancelled. Check your cooling! LoopMedic re-arms in 2 minutes.")
 
-    def shutdown_now(self):
+    def shutdown_now(self, trip_id):
         """Ask the service to cut power now; if nothing happens within 5 s, ask systemd ourselves."""
-        self.write_control("poweroff.json", "at", datetime.now(), False)
+        self.write_control("poweroff.json", "at", datetime.now(), False, trip_id or "")
         QTimer.singleShot(5000, lambda: subprocess.Popen(["systemctl", "poweroff", "-i"]) if not sys.platform.startswith("win") else None)
 
     # ---- panel

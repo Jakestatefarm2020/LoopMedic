@@ -88,7 +88,7 @@ namespace LoopMedicTray
         public bool SelfTestOk;
         public string CpuName = "";
         public DateTime? PausedUntil, TripDeadline;
-        public string TripKind, TripReason, Version = "";
+        public string TripKind, TripReason, TripId, Version = "";
         public List<FanInfo> Fans = new List<FanInfo>();
         public List<string> Degraded = new List<string>();
 
@@ -131,7 +131,7 @@ namespace LoopMedicTray
                 st.DayMaxTemp = Num(d, "dayMaxTemp"); st.DayMinPump = Num(d, "dayMinPump");
                 st.CpuName = Str(d, "cpuName") ?? "";
                 st.PausedUntil = Date(d, "pausedUntil"); st.TripDeadline = Date(d, "tripDeadline");
-                st.TripKind = Str(d, "tripKind"); st.TripReason = Str(d, "tripReason");
+                st.TripKind = Str(d, "tripKind"); st.TripReason = Str(d, "tripReason"); st.TripId = Str(d, "tripId");
                 st.Version = Str(d, "version") ?? "";
                 st.PumpStoppedRpm = Num(d, "pumpStoppedRpm");
                 object sub;
@@ -440,7 +440,10 @@ namespace LoopMedicTray
             }
 
             bool tripping = (Current.State == "TRIPPED" || Current.State == "TEST") && Current.TripDeadline.HasValue;
-            string tripKey = tripping ? Current.TripDeadline.Value.ToString("o") : null;
+            string tripKey = tripping ? (Current.TripId ?? Current.TripDeadline.Value.ToString("o")) : null;
+            // A different trip than the open pop-up was made for (say a real trip right after a test): close it,
+            // so its buttons can never act on the new trip. The next tick opens the right pop-up.
+            if (popup != null && tripping && popup.TripId != Current.TripId) popup.Close();
             if (tripping && popup == null && tripKey != dismissedTrip)
             {
                 popup = new TripForm(this, Current);
@@ -700,12 +703,14 @@ namespace LoopMedicTray
         }
 
         // ---- actions
-        public bool WriteControl(string file, string field, DateTime value, bool showError)
+        // tripId: cancel / power-off-now name the trip they're for (from status.json); the watchdog ignores any other.
+        public bool WriteControl(string file, string field, DateTime value, bool showError, string tripId = null)
         {
             try
             {
                 if (!Directory.Exists(controlDir)) { try { Directory.CreateDirectory(controlDir); } catch { } }   // the watchdog also recreates it
-                File.WriteAllText(Path.Combine(controlDir, file), "{\"" + field + "\":\"" + value.ToString("o", CultureInfo.InvariantCulture) + "\"}");
+                string extra = tripId != null ? ",\"tripId\":\"" + tripId.Replace("\\", "").Replace("\"", "") + "\"" : "";
+                File.WriteAllText(Path.Combine(controlDir, file), "{\"" + field + "\":\"" + value.ToString("o", CultureInfo.InvariantCulture) + "\"" + extra + "}");
                 return true;
             }
             catch
@@ -764,17 +769,17 @@ namespace LoopMedicTray
             catch { }
         }
 
-        public void CancelShutdown(bool isTest)
+        public void CancelShutdown(bool isTest, string tripId)
         {
             if (!isTest) RunHidden("shutdown.exe", "/a");
-            WriteControl("cancel.json", "at", DateTime.Now, true);
+            WriteControl("cancel.json", "at", DateTime.Now, true, tripId ?? "");
             Balloon(isTest ? "Test finished. In a real trip the PC would have shut down." : "Shutdown cancelled. Check your cooling! LoopMedic re-arms in 2 minutes.");
         }
         // Ask the watchdog's power-off helper to cut power now (forced, skips Windows Update).
         // If nothing happens within 5 s, fall back to a plain forced shutdown.
-        public void ShutdownNow()
+        public void ShutdownNow(string tripId)
         {
-            WriteControl("poweroff.json", "at", DateTime.Now, false);
+            WriteControl("poweroff.json", "at", DateTime.Now, false, tripId ?? "");
             var fallback = new System.Windows.Forms.Timer { Interval = 5000 };
             fallback.Tick += delegate { fallback.Stop(); RunHidden("shutdown.exe", "/s /f /t 0"); };
             fallback.Start();
@@ -1819,6 +1824,7 @@ namespace LoopMedicTray
         readonly float S;
         readonly bool isTest;
         readonly string title, reason;
+        public readonly string TripId;   // the trip this pop-up was opened for
         readonly DateTime deadline;
         readonly double total;
         readonly System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
@@ -1831,6 +1837,7 @@ namespace LoopMedicTray
             this.app = app;
             S = Theme.Scale();
             isTest = st.TripKind == "test" || st.State == "TEST";
+            TripId = st.TripId;
             string what = st.Cooler.ToUpperInvariant();
             title = isTest ? "TEST: SIMULATED " + what + " FAILURE" : st.TripKind == "cpu" ? "CPU TEMPERATURE LIMIT REACHED" : what + " FAILURE DETECTED";
             reason = st.TripReason ?? "";
@@ -1898,12 +1905,12 @@ namespace LoopMedicTray
                 float bh = 38 * S;
                 if (isTest)
                 {
-                    AddButton(g, new RectangleF(W - pad - 160 * S, y, 160 * S, bh), "Close", delegate { acted = true; app.CancelShutdown(true); Close(); }, fB, Theme.Blue, Theme.On(Theme.Blue));
+                    AddButton(g, new RectangleF(W - pad - 160 * S, y, 160 * S, bh), "Close", delegate { acted = true; app.CancelShutdown(true, TripId); Close(); }, fB, Theme.Blue, Theme.On(Theme.Blue));
                 }
                 else
                 {
-                    AddButton(g, new RectangleF(pad, y, 170 * S, bh), "Shut down now", delegate { acted = true; app.ShutdownNow(); }, fB, Theme.Red, Theme.On(Theme.Red));
-                    AddButton(g, new RectangleF(W - pad - 190 * S, y, 190 * S, bh), "Cancel shutdown", delegate { acted = true; app.CancelShutdown(false); Close(); }, fB, Theme.Card, Theme.Text);
+                    AddButton(g, new RectangleF(pad, y, 170 * S, bh), "Shut down now", delegate { acted = true; app.ShutdownNow(TripId); }, fB, Theme.Red, Theme.On(Theme.Red));
+                    AddButton(g, new RectangleF(W - pad - 190 * S, y, 190 * S, bh), "Cancel shutdown", delegate { acted = true; app.CancelShutdown(false, TripId); Close(); }, fB, Theme.Card, Theme.Text);
                 }
                 y += bh + 10 * S;
                 g.DrawString(isTest ? "This was only a test of the pop-up." : "No choice = the PC powers off to protect the hardware.", fS, bDim, pad, y);
