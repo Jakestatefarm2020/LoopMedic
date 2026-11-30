@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LoopMedic — AIO Pump &amp; CPU Thermal Protection for Windows &amp; Linux</title>
+  <meta name="description" content="LoopMedic watches your AIO liquid cooler pump or CPU fan and powers your PC off cleanly if cooling fails, instead of letting your CPU cook at its thermal limit unnoticed. Open-source for Windows and Linux." />
+  <meta name="keywords" content="LoopMedic, AIO pump monitor, AIO failure shutdown, CPU thermal protection, liquid cooler watchdog, Windows tray monitor, Linux systemd watchdog" />
+  <link rel="canonical" href="https://jakestatefarm2020.github.io/LoopMedic/" />
+
+  <meta property="og:title" content="LoopMedic — AIO Pump &amp; CPU Thermal Protection" />
+  <meta property="og:description" content="Powers your PC off if your AIO pump or CPU fan stops, instead of letting the CPU sit at its thermal limit unnoticed. Windows + Linux." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://jakestatefarm2020.github.io/LoopMedic/" />
+  <meta property="og:image" content="https://jakestatefarm2020.github.io/LoopMedic/panel.png" />
+
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="LoopMedic — AIO Pump &amp; CPU Thermal Protection" />
+  <meta name="twitter:description" content="AIO pump &amp; CPU thermal watchdog for Windows and Linux with a lightweight tray panel and 7 themes." />
+  <meta name="twitter:image" content="https://jakestatefarm2020.github.io/LoopMedic/panel.png" />
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "LoopMedic",
+    "applicationCategory": "UtilitiesApplication",
+    "operatingSystem": "Windows, Linux",
+    "softwareVersion": "2.4.2",
+    "description": "Powers your PC off if your AIO pump or air cooler stops, instead of letting the CPU sit at its thermal limit unnoticed.",
+    "url": "https://jakestatefarm2020.github.io/LoopMedic/",
+    "downloadUrl": "https://github.com/Jakestatefarm2020/LoopMedic/releases/latest",
+    "codeRepository": "https://github.com/Jakestatefarm2020/LoopMedic",
+    "license": "https://github.com/Jakestatefarm2020/LoopMedic/blob/main/LICENSE.md"
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg: #0a0b0d;
+      --card: #14161a;
+      --card-alt: #0f1115;
+      --line: #242830;
+      --text: #eaedf2;
+      --dim: #8a94a6;
+      --accent: #d4dbe6;
+      --accent2: #747e90;
+      --green: #4cc26b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 32px 20px 64px; }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding-bottom: 24px;
+      border-bottom: 1px solid var(--line);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 3px 9px; border-radius: 999px;
+      background: rgba(76, 194, 107, 0.14); color: var(--green);
+      font-size: 11px; font-weight: 700; letter-spacing: 0.4px;
+    }
+    .dot { width: 7px; height: 7px; border-radius: 999px; background: var(--green); }
+    nav { display: flex; gap: 20px; font-size: 14px; color: var(--dim); }
+    nav a { color: var(--dim); }
+    nav a:hover { color: var(--text); }
+
+    .hero {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 40px;
+      align-items: center;
+      padding: 48px 0 40px;
+    }
+    @media (max-width: 820px) {
+      .hero { grid-template-columns: 1fr; text-align: center; }
+      .cta-row, .badges { justify-content: center; }
+    }
+    h1 {
+      margin: 0 0 14px;
+      font-size: clamp(28px, 4vw, 40px);
+      line-height: 1.15;
+      letter-spacing: -0.02em;
+    }
+    .lead { color: var(--dim); font-size: 16.5px; margin: 0 0 24px; max-width: 560px; }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      padding: 10px 18px; border-radius: 7px; font-size: 14px; font-weight: 600;
+      border: 1px solid var(--line); background: var(--card-alt); color: var(--text);
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+    .btn:hover { background: #1e2127; text-decoration: none; }
+    .btn.primary { background: var(--accent); color: #0a0b0d; border-color: var(--accent); }
+    .btn.primary:hover { background: #e8edf5; }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--dim); }
+    .badge {
+      padding: 4px 10px; border-radius: 6px;
+      background: var(--card); border: 1px solid var(--line);
+    }
+
+    .shot { display: flex; justify-content: center; }
+    .shot img {
+      max-width: 100%; height: auto; border-radius: 10px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    }
+
+    section { margin-top: 48px; }
+    h2 { font-size: 20px; margin: 0 0 16px; letter-spacing: -0.01em; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 14px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-left: 3px solid var(--accent2);
+      border-radius: 7px;
+      padding: 16px 16px 15px;
+    }
+    .card.primary { border-left-color: var(--accent); }
+    .card h3 { margin: 0 0 6px; font-size: 15px; }
+    .card p { margin: 0; font-size: 13.5px; color: var(--dim); }
+
+    .themes {
+      display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px;
+    }
+    .theme-chip {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 6px 11px; border-radius: 6px; font-size: 12.5px;
+      background: var(--card); border: 1px solid var(--line); color: var(--text);
+    }
+    .swatch { width: 9px; height: 9px; border-radius: 999px; }
+
+    .note {
+      margin-top: 40px; padding: 14px 16px; border-radius: 7px;
+      background: var(--card-alt); border: 1px solid var(--line);
+      font-size: 13px; color: var(--dim);
+    }
+    footer {
+      margin-top: 48px; padding-top: 20px; border-top: 1px solid var(--line);
+      display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px;
+      font-size: 13px; color: var(--dim);
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <span>LoopMedic</span>
+        <span class="pill"><span class="dot"></span>v2.4.2</span>
+      </div>
+      <nav>
+        <a href="https://github.com/Jakestatefarm2020/LoopMedic">GitHub</a>
+        <a href="https://github.com/Jakestatefarm2020/LoopMedic/releases/latest">Releases</a>
+        <a href="https://github.com/Jakestatefarm2020/LoopMedic/blob/main/windows/CHANGELOG.md">Changelog</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero" style="margin-top:0;">
+        <div>
+          <h1>Shut down cleanly before a dead AIO pump cooks your CPU.</h1>
+          <p class="lead">
+            <strong>LoopMedic</strong> runs as a lightweight system watchdog on Windows and Linux. If your AIO pump stops or your CPU overheats, it gives you a 30-second countdown pop-up (cancelable) and powers the PC off—instead of leaving it idling at 95–100 °C.
+          </p>
+          <div class="cta-row">
+            <a class="btn primary" href="https://github.com/Jakestatefarm2020/LoopMedic/releases/latest">Download v2.4.2 (Win + Linux)</a>
+            <a class="btn" href="https://github.com/Jakestatefarm2020/LoopMedic">View Source on GitHub</a>
+          </div>
+          <div class="badges">
+            <span class="badge">Windows (SYSTEM service + tray)</span>
+            <span class="badge">Linux (systemd + PySide6 tray)</span>
+            <span class="badge">Read-only sensors</span>
+            <span class="badge">Signed updates</span>
+          </div>
+        </div>
+        <div class="shot">
+          <img src="panel.png" alt="LoopMedic v2.4.2 tray panel showing Pump RPM, CPU temperature, GPU temperature, fan speeds, and ARMED status in Carbon theme" width="340" />
+        </div>
+      </section>
+
+      <section>
+        <h2>How LoopMedic protects your PC</h2>
+        <div class="grid">
+          <div class="card primary">
+            <h3>Stopped pump &amp; CPU thermal trips</h3>
+            <p>Watches motherboard tach + CPU temperature independently of the tray UI. Powers off if the pump stalls or CPU hits its thermal limit.</p>
+          </div>
+          <div class="card primary">
+            <h3>AIO &amp; air-cooler support</h3>
+            <p>Works with AIO liquid coolers (pump header) or air coolers (CPU fan). Handles noisy tach spikes, sleep/resume, and never-spun boots.</p>
+          </div>
+          <div class="card">
+            <h3>Power-off log &amp; monthly checkup</h3>
+            <p>Keeps the last 5 minutes of pump and CPU readings so you know why the PC shut down, plus a 6-line monthly protection checkup.</p>
+          </div>
+          <div class="card">
+            <h3>Read-only &amp; self-checking</h3>
+            <p>Never writes fan curves or cooler settings. Runs a start-up self-check every boot, a monthly self-test, and optional SMTP email alerts.</p>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h2>Seven Tray Themes</h2>
+        <p style="color:var(--dim); font-size:14px; margin:0;">
+          Switch themes anytime from the tray right-click menu. Status indicators (ARMED, WATCHING, TRIPPED, PAUSED) always keep fixed high-contrast colors.
+        </p>
+        <div class="themes">
+          <span class="theme-chip"><span class="swatch" style="background:#d4dbe6;"></span>Carbon (Default)</span>
+          <span class="theme-chip"><span class="swatch" style="background:#34c77b;"></span>Stealth</span>
+          <span class="theme-chip"><span class="swatch" style="background:#f5c531;"></span>Atomic</span>
+          <span class="theme-chip"><span class="swatch" style="background:#ed5592;"></span>Dark Side</span>
+          <span class="theme-chip"><span class="swatch" style="background:#1ae4ff;"></span>Neon Dark</span>
+          <span class="theme-chip"><span class="swatch" style="background:#3848f5;"></span>Neon Light</span>
+          <span class="theme-chip"><span class="swatch" style="background:#0091c2;"></span>Ice</span>
+        </div>
+      </section>
+
+      <div class="note">
+        <strong>No warranty:</strong> LoopMedic is an extra layer of protection alongside your BIOS fan-fail and CPU thermal limits. See <a href="https://github.com/Jakestatefarm2020/LoopMedic/blob/main/LICENSE.md">LICENSE.md</a> (PolyForm Noncommercial 1.0.0) and <a href="https://github.com/Jakestatefarm2020/LoopMedic#readme">README.md</a> for setup instructions.
+      </div>
+    </main>
+
+    <footer>
+      <span>LoopMedic · by Jake</span>
+      <span><a href="https://github.com/Jakestatefarm2020/LoopMedic">github.com/Jakestatefarm2020/LoopMedic</a></span>
+    </footer>
+  </div>
+</body>
+</html>

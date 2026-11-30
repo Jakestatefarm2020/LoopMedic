@@ -60,7 +60,7 @@ def push(t):
         pass
 
 
-def clean_edges(path, radius=8, bg=(28, 28, 33), border=(58, 58, 64), ss=4):
+def clean_edges(path, radius=8, bg=(10, 11, 13), border=(36, 40, 48), ss=4):
     """Replace the captured window border and corner bleed with a uniform border and transparent corners."""
     im = Image.open(path).convert("RGB")
     w, h = im.size
