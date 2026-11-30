@@ -36,6 +36,9 @@ It runs quietly in the background from startup. Every 2 seconds it reads:
   (under 500 rpm, but spinning)                 is NOT powered off for
                                                 this; the CPU limit above
                                                 still covers you
+  the CPU runs HOT while nearly       30 sec   a quiet note in the tray
+  idle (within 10 C of its limit                panel only - no pop-up,
+  at 10 % load or less)                         no email (check the cooler)
 
 A shield icon in the system tray shows it's working, with live pump,
 CPU and fan readings.

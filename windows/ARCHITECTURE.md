@@ -82,7 +82,14 @@ ignores everything else in them. Its own "power off now" for the helper (hotter,
    that flickers between 0 and no reading must not keep restarting the window). Only a real reading above
    the stopped line clears it. A pump with no reading at all for 30 s is a DEGRADED warning (not watched).
 3. **Pump slow** (stopped < accepted < `PumpMinRpm`) for 10 s: DEGRADED warning only (event 1040).
-4. **CPU ≥ limit** for `CpuHotSeconds`: trip. The limit comes from config (kept between 60 °C and the CPU's
+   **Hot while nearly idle:** CPU ≥ limit − 10 at ≤ 10 % load for 30 s, with the pump reading normal or no
+   pump sensor (no flow with a spinning pump: air lock, low coolant, blocked cold plate). A *quiet note*:
+   `notes` in status.json (tray panel), logged once, counted in the monthly checkup - not DEGRADED, no
+   pop-up, no email, never a trip. The thresholds are tighter than the never-spun rule's on purpose: games
+   can run a CPU warm at low total load. No load reading = no note. A pump that hasn't spun has the never-spun
+   trip instead.
+4. **CPU ≥ limit** for `CpuHotSeconds`: trip. Hysteresis: once the watch has started it keeps counting while
+   the CPU stays ≥ limit − 1, so readings flickering around the limit can't restart it. The limit comes from config (kept between 60 °C and the CPU's
    Tjmax, see the CPU limit note under 9), or, if it is 0 / over 110, from `cpu-limits.json` (trip = Tjmax − 5,
    or Tjmax held 60 s for chips that run at their limit), or a 95 °C fallback.
 5. **Countdown:** `ShutdownDelaySeconds` (30), or `HotShutdownDelaySeconds` (5) if a pump trip starts with

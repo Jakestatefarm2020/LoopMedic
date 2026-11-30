@@ -1910,6 +1910,7 @@ def main(argv=None):
     power = PowerOff(log)
     started = time.monotonic()
     pump_bad_since = hot_since = pump_null_since = temp_null_since = pump_slow_since = never_spun_since = None
+    light_hot_since, light_hot_logged = None, False
     never_spun_held = False   # the guard stopped a never-spun trip this boot
     pump_ever_ok = pump_slow_reported = False
     # "The pump has spun this boot" survives a service restart (crash, hang, update): pump-seen.json, keyed on the
@@ -2287,6 +2288,26 @@ def main(argv=None):
                         pump_slow_reported = True
             else:
                 pump_slow_since, pump_slow_reported = None, False
+            # Hot while nearly idle (within 10 C of the limit at <= 10 % load) with the pump reading normal, or no pump
+            # sensor: an air lock, low coolant or a blocked cold plate can look like this. A QUIET note: the log, the
+            # tray panel and the monthly checkup - no pop-up, no email, no DEGRADED state (games can run a CPU warm at
+            # low total load; this must never interrupt one). Never a power-off: the CPU trip is. No load reading ->
+            # no note. A pump that hasn't spun has its own rule (never spun).
+            light_hot = (temp_check and not in_grace and temp is not None and load is not None and temp >= cpu_max - 10
+                         and load <= 10 and not ((pump or simulating) and not pump_ever_ok))
+            light_hot_note = None
+            if light_hot:
+                light_hot_since = light_hot_since or mono
+                if mono - light_hot_since >= 30:
+                    light_hot_note = (f"CPU {temp:g} C at only {load:.0f}% load - warm for a nearly idle CPU. Worth checking the "
+                                      "cooler (air in the loop, low coolant, a blocked cold plate, the mount).")
+                    if not light_hot_logged:
+                        light_hot_logged = True
+                        log(f"Note: {light_hot_note} (No power-off for this; the CPU trip is still armed.)")
+            else:
+                if light_hot_logged:
+                    log(f"Note cleared: CPU {fmt(temp)} C at {fmt(load)}% load.")
+                light_hot_since, light_hot_logged = None, False
             nothing_watched = (pump is None or (pump_null_since is not None and mono - pump_null_since >= 30)) and \
                 (cpu_temp is None or (temp_null_since is not None and mono - temp_null_since >= 30)) and \
                 (pump is not None or cpu_temp is not None)
@@ -2366,7 +2387,9 @@ def main(argv=None):
                 if temp_check and not trip and temp is not None:
                     limit_now = pause_cpu_limit if paused else cpu_max
                     during = f" during a pause (backstop {pause_cpu_limit:g} C)" if paused else ""
-                    if temp >= limit_now:
+                    # Hysteresis: once watching, it keeps counting while the CPU stays within 1 C of the limit, so a
+                    # failure hovering right at the limit (94.9 / 95.1) can't keep restarting the hold time.
+                    if temp >= limit_now or (hot_since is not None and temp >= limit_now - 1):
                         if hot_since is None:
                             hot_since = mono
                             log(f"CPU hot: {temp:g} C{during} - watching.", 4)
@@ -2436,7 +2459,8 @@ def main(argv=None):
                 recorder.tick(trouble)
                 not_watching = any(("NOT watched" in d or "not responding" in d or "could NOT power off" in d or "self-test FAILED" in d)
                                    for d in degraded)
-                checkup.tick(gap, paused, not_watching, degraded, temp, rpm, pump_ever_ok and not trip)
+                checkup.tick(gap, paused, not_watching, degraded + ([light_hot_note] if light_hot_note else []), temp, rpm,
+                             pump_ever_ok and not trip)
                 checkup.maybe_save(mono)
             except Exception as e:  # noqa: BLE001
                 if not recorder_err:
@@ -2470,6 +2494,7 @@ def main(argv=None):
                 "dryRun": bool(a.dry_run),
                 "coolerType": "air" if air else "aio",
                 "degraded": degraded,
+                "notes": [light_hot_note] if light_hot_note else [],
                 "pumpRpm": rpm,
                 "cpuTemp": temp,
                 "cpuName": cpu_now,

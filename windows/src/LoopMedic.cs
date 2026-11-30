@@ -2007,9 +2007,9 @@ namespace LoopMedic
 
             // ---- state ----
             double started = Clock.Mono;
-            double? pumpBadSince = null, hotSince = null, pumpNullSince = null, tempNullSince = null, pumpSlowSince = null, neverSpunSince = null;
+            double? pumpBadSince = null, hotSince = null, pumpNullSince = null, tempNullSince = null, pumpSlowSince = null, neverSpunSince = null, lightHotSince = null;
             bool neverSpunHeld = false;   // the guard stopped a never-spun trip this boot
-            bool pumpEverOk = false, pumpSlowReported = false;
+            bool pumpEverOk = false, pumpSlowReported = false, lightHotLogged = false;
             // "The pump has spun this boot" survives a watchdog restart (crash, hang, update): pump-seen.json, keyed
             // on the boot ID and the pump sensor. Without it, after any restart a pump that had already died would
             // be held as "never spun since boot" and the normal pump trip wouldn't come back.
@@ -2285,6 +2285,28 @@ namespace LoopMedic
                     }
                 }
                 else { pumpSlowSince = null; pumpSlowReported = false; }
+                // Hot while nearly idle (within 10 C of the limit at <= 10 % load) with the pump reading normal, or no
+                // pump sensor: an air lock, low coolant or a blocked cold plate can look like this. A QUIET note: the
+                // log, the tray panel and the monthly checkup - no pop-up, no email, no DEGRADED state (games can run a
+                // CPU warm at low total load; this must never interrupt one). Never a power-off: the CPU trip is.
+                // No load reading -> no note. A pump that hasn't spun has its own rule (never spun).
+                bool lightHot = tempCheckOn && !inGrace && temp.HasValue && load.HasValue && temp.Value >= cpuMaxTempC - 10
+                                && load.Value <= 10 && !((pump != null || simulating) && !pumpEverOk);
+                string lightHotNote = null;
+                if (lightHot)
+                {
+                    if (!lightHotSince.HasValue) lightHotSince = now;
+                    if (now - lightHotSince.Value >= 30)
+                    {
+                        lightHotNote = "CPU " + F(temp) + " C at only " + F(load) + "% load - warm for a nearly idle CPU. Worth checking the cooler (air in the loop, low coolant, a blocked cold plate, the mount).";
+                        if (!lightHotLogged) { lightHotLogged = true; Log.Write("Note: " + lightHotNote + " (No power-off for this; the CPU trip is still armed.)"); }
+                    }
+                }
+                else
+                {
+                    if (lightHotLogged) Log.Write("Note cleared: CPU " + F(temp) + " C at " + F(load) + "% load.");
+                    lightHotSince = null; lightHotLogged = false;
+                }
                 bool nothingWatched = (pump == null || (pumpNullSince.HasValue && now - pumpNullSince.Value >= 30)) &&
                                       (cpuTemp == null || (tempNullSince.HasValue && now - tempNullSince.Value >= 30)) &&
                                       (pump != null || cpuTemp != null);
@@ -2394,7 +2416,9 @@ namespace LoopMedic
                     {
                         double limitNow = paused ? pauseCpuLimit : cpuMaxTempC;
                         string during = paused ? " during a pause (backstop " + F(pauseCpuLimit) + " C)" : "";
-                        if (temp.Value >= limitNow)
+                        // Hysteresis: once watching, it keeps counting while the CPU stays within 1 C of the limit, so a
+                        // failure hovering right at the limit (94.9 / 95.1) can't keep restarting the hold time.
+                        if (temp.Value >= limitNow || (hotSince.HasValue && temp.Value >= limitNow - 1))
                         {
                             if (!hotSince.HasValue) { hotSince = now; Log.Write("CPU hot: " + F(temp) + " C" + during + " - watching."); }
                             else if (now - hotSince.Value >= cpuHotSeconds)
@@ -2503,7 +2527,7 @@ namespace LoopMedic
                     bool notWatching = degraded.Any(d => d.Contains("NOT watched") || d.Contains("not responding") || d.Contains("could NOT protect") || d.Contains("self-test FAILED"));
                     lock (checkup)
                     {
-                        checkup.Tick(gap, paused, notWatching, degraded, temp, rpm, pumpEverOk && trip == null);
+                        checkup.Tick(gap, paused, notWatching, lightHotNote != null ? degraded.Concat(new[] { lightHotNote }) : degraded, temp, rpm, pumpEverOk && trip == null);
                         checkup.MaybeSave(now);
                     }
                 }
@@ -2547,7 +2571,7 @@ namespace LoopMedic
                 }
                 WriteStatus(new Dictionary<string, object> {
                     { "at", Json.Iso(wall) }, { "version", Program.Version }, { "state", state }, { "dryRun", o.DryRun }, { "coolerType", air ? "air" : "aio" },
-                    { "degraded", degraded.ToArray() }, { "pumpRpm", rpm }, { "cpuTemp", temp }, { "cpuName", cpuNow },
+                    { "degraded", degraded.ToArray() }, { "notes", lightHotNote != null ? new[] { lightHotNote } : new string[0] }, { "pumpRpm", rpm }, { "cpuTemp", temp }, { "cpuName", cpuNow },
                     { "pumpMinRpm", pumpMinRpm }, { "pumpStoppedRpm", pumpStoppedRpm }, { "cpuMaxTemp", tempCheckOn ? cpuMaxTempC : 0 },
                     { "dayMaxTemp", dayMaxTemp }, { "dayMinPump", dayMinPump },
                     { "pausedUntil", paused && pauseUntilWall.HasValue ? Json.Iso(pauseUntilWall.Value) : null },

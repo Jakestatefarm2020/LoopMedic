@@ -315,6 +315,47 @@ def t_pause_ends_pump_trip_armed_again():
     return p
 
 
+def t_hot_near_idle_quiet_note():
+    # pump reads normal, CPU within 10 C of the limit at 5 % load -> a quiet note: status "notes" + log, NOT DEGRADED
+    r = Rig("idle_hot", temp=80); r.push(load=5)
+    r.start(duration=44)
+    time.sleep(40); st = r.status()
+    r.wait(); log = r.log(); p = []
+    expect(any("nearly idle" in n for n in st.get("notes", [])), f"note in status.json ({st.get('notes')})", p)
+    expect(st.get("state") == "ARMED" and not st.get("degraded"), f"stays ARMED - no warning pop-up ({st.get('state')})", p)
+    expect(log.count("Note: CPU") == 1, "logged once", p)
+    expect("DRY RUN - trip" not in log, "no power-off for it", p)
+    return p
+
+
+def t_warm_cpu_gaming_load_no_note():
+    # a game: CPU warm at 20 % total load -> nothing at all
+    r = Rig("gaming_warm", temp=80); r.push(load=20)
+    r.start(duration=44)
+    time.sleep(40); st = r.status()
+    r.wait(); p = []
+    expect(not st.get("notes") and not st.get("degraded"), f"no note, no warning ({st.get('notes')}, {st.get('degraded')})", p)
+    return p
+
+
+def t_cpu_hovering_at_limit_still_trips():
+    # 0.1 C either side of the limit on every reading: the hold time must not restart on each dip
+    r = Rig("cpu_hover", CpuHotSeconds=8).start(duration=26)
+    stop = threading.Event()
+
+    def flip():
+        hi = True
+        while not stop.is_set():
+            r.push(temp=85 + (0.1 if hi else -0.1))
+            hi = not hi
+            time.sleep(2)
+    th = threading.Thread(target=flip, daemon=True)
+    time.sleep(4); th.start()
+    r.wait(); stop.set(); log = r.log(); p = []
+    expect("DRY RUN - trip: CPU at" in log, "trips after the hold time despite the dips", p)
+    return p
+
+
 def t_pause_capped():
     r = Rig("pause").start(duration=22)
     time.sleep(6); r.control("pause.json", "until", datetime(2099, 1, 1))

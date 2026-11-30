@@ -71,6 +71,15 @@ LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers 
   CPU that overheats during a firmware update or fan calibration still powers off (normal countdown and
   Cancel). The tray says "pump check off, CPU backstop on at X C" while paused.
 
+- Fixed: a CPU hovering right at its limit (say 94.9 / 95.1 C at a 95 C limit) now trips after the hold
+  time. Once LoopMedic is watching a hot CPU it keeps counting while the CPU stays within 1 C of the limit;
+  before, one reading just under the limit started the count again.
+- New quiet note (never a power-off, never a pop-up or email): the CPU is within 10 C of its limit while
+  nearly idle (10 % load or less) for 30 s, with the pump reading normal. An air lock, low coolant, a blocked
+  cold plate or a loose mount can look like this while the pump still spins. It shows in the tray panel, the
+  log and the monthly checkup only, so a game running the CPU warm can't set off anything. Needs a CPU load
+  reading; the CPU trip is unchanged.
+
 ## 2.4.0 — 2026-11-29
 
 - **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and

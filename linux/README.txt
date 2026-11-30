@@ -11,7 +11,9 @@ LoopMedic 2.4 for Linux                                            by Jake
 
   It also powers off if the CPU stays at its limit for 30 s (60 s on
   chips designed to run at their limit). A pump that is only SLOWER than
-  usual gets a warning, not a power-off. If the CPU is already over its
+  usual gets a warning, not a power-off. A CPU that runs within 10 C of
+  its limit while nearly idle gets a quiet note in the tray panel (no
+  pop-up, no email) - worth checking the cooler. If the CPU is already over its
   limit, the countdown is 5 s instead of 30 ("hotter = faster").
 
   Air cooler? Setup asks; the CPU fan then takes the pump's place.

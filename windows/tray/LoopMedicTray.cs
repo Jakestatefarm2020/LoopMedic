@@ -97,7 +97,7 @@ namespace LoopMedicTray
         public string TripKind, TripReason, TripId, Version = "";
         public double? TestAvailableIn;
         public List<FanInfo> Fans = new List<FanInfo>();
-        public List<string> Degraded = new List<string>();
+        public List<string> Degraded = new List<string>(), Notes = new List<string>();
 
         static double? Num(Dictionary<string, object> d, string k)
         {
@@ -180,6 +180,9 @@ namespace LoopMedicTray
                     if (dg is object[]) foreach (var x in (object[])dg) { if (x != null) st.Degraded.Add(Convert.ToString(x)); }
                     else if (dg is string && ((string)dg).Length > 0) st.Degraded.Add((string)dg);
                 }
+                object nt;
+                if (d.TryGetValue("notes", out nt) && nt is object[])
+                    foreach (var x in (object[])nt) { if (x != null) st.Notes.Add(Convert.ToString(x)); }
                 object fo;
                 if (d.TryGetValue("fans", out fo) && fo is object[])
                 {
@@ -966,6 +969,21 @@ namespace LoopMedicTray
                             var box = new RectangleF(pad, y, W - pad * 2, 200 * S);
                             var sz = g.MeasureString("⚠ " + line, fSmall, (int)box.Width);
                             g.DrawString("⚠ " + line, fSmall, ab, box);
+                            y += sz.Height + 2 * S;
+                        }
+                    }
+                    y += 6 * S;
+                }
+                // quiet notes (no pop-up): shown here only
+                if (st.Notes.Count > 0)
+                {
+                    using (var nb = new SolidBrush(Theme.Dim))
+                    {
+                        foreach (var line in st.Notes)
+                        {
+                            var box = new RectangleF(pad, y, W - pad * 2, 200 * S);
+                            var sz = g.MeasureString("i  " + line, fSmall, (int)box.Width);
+                            g.DrawString("i  " + line, fSmall, nb, box);
                             y += sz.Height + 2 * S;
                         }
                     }

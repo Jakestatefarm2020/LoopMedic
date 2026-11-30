@@ -247,6 +247,7 @@ class Status:
         self.air = False        # air cooler mode: the CPU fan is watched instead of a pump
         self.version = ""
         self.degraded = []
+        self.notes = []
         self.pump_rpm = self.cpu_temp = self.pump_min = self.cpu_max = self.pump_stopped = None
         self.last_off_at = self.last_off_reason = None
         self.shutdown_kind = self.shutdown_at = self.shutdown_text = None   # power-off log: how the last boot ended (a day)
@@ -287,6 +288,8 @@ class Status:
         st.version = str(d.get("version") or "")
         dg = d.get("degraded") or []
         st.degraded = [str(x) for x in (dg if isinstance(dg, list) else [dg]) if x]
+        nt = d.get("notes") or []
+        st.notes = [str(x) for x in nt if x] if isinstance(nt, list) else []
         st.pump_rpm, st.cpu_temp = num("pumpRpm"), num("cpuTemp")
         st.pump_min, st.cpu_max = num("pumpMinRpm"), num("cpuMaxTemp")
         st.pump_stopped = num("pumpStoppedRpm")
@@ -500,6 +503,16 @@ class Panel(QWidget, Clickable):
                 box = QRectF(pad, y, W - pad * 2, 200)
                 br = g.boundingRect(box, Qt.TextWordWrap, "⚠ " + line)
                 g.drawText(box, Qt.TextWordWrap, "⚠ " + line)
+                y += br.height() + 2
+            y += 6
+        # quiet notes (no pop-up): shown here only
+        if st.notes:
+            g.setFont(fSmall)
+            g.setPen(T.Dim)
+            for line in st.notes:
+                box = QRectF(pad, y, W - pad * 2, 200)
+                br = g.boundingRect(box, Qt.TextWordWrap, "i  " + line)
+                g.drawText(box, Qt.TextWordWrap, "i  " + line)
                 y += br.height() + 2
             y += 6
 
