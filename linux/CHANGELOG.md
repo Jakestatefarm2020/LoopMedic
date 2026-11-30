@@ -40,6 +40,11 @@ LoopMedic for Linux. The Windows version (../windows) keeps the same version num
   not reporting in within 60 s - the previous version (kept in /var/lib/loopmedic/update-previous) is put
   back and restarted, and you're told. Same for re-running install.sh over an existing install.
 
+- Tray and service now check they're the same version. The tray names its version when it checks in, and a
+  tray of another version (an update replaced the files, but an old copy kept running) is logged once. That
+  tray restarts itself on the new file (never during a countdown), or says once that it needs a log-out if
+  its file is old too.
+
 ## 2.4.0 — 2026-11-29
 
 - **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and

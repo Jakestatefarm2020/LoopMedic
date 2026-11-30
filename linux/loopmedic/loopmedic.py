@@ -1986,6 +1986,7 @@ def main(argv=None):
     last_np_try = float("-inf")
     loop_err_since = None
     last_mail_test = datetime.now()
+    tray_mismatch_logged = None
 
     def run_selftest():
         """The power-off path, minus the power-off: systemd can create our transient timer, and we're root."""
@@ -2165,6 +2166,18 @@ def main(argv=None):
             # --- requests from the tray app
             # Pause: read once per new request, turned into a monotonic deadline: at most 2 h from when the
             # request was WRITTEN, never from a future-dated file. Clock changes can't stretch it.
+            # A tray of another version than this service (an update replaced the files, but that copy kept running)
+            # restarts itself on the new file; logged once per version seen. Only a plain x.y.z reaches the log.
+            tr = read_control_json(a.control_dir, "tray.json")
+            tat = parse_when(tr[0].get("at")) if tr else None
+            if tat is not None and abs((now - tat).total_seconds()) < 15:
+                tv = tr[0].get("version")
+                tv = "older than 2.5" if tv is None else (tv if isinstance(tv, str) and re.fullmatch(r"\d{1,4}\.\d{1,4}\.\d{1,4}", tv) else "unknown")
+                if tv == VERSION:
+                    tray_mismatch_logged = None
+                elif tv != tray_mismatch_logged:
+                    tray_mismatch_logged = tv
+                    log(f"Tray app is version {tv}, the service {VERSION} - the tray restarts itself on the new version.")
             pr = read_control(a.control_dir, "pause.json", "until")
             if pr and pr[1] != pause_mtime:
                 pause_mtime = pr[1]

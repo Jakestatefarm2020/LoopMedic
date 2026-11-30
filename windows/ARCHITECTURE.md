@@ -43,6 +43,13 @@ says so. (On a fresh install there's nothing to go back to: a slow first report 
 the running service doesn't need stopping to replace its files, so they're copied first and the service is
 restarted on them; the rollback copy lives in `/var/lib/loopmedic/update-previous` (root, 700).
 
+**Tray version check:** the tray's check-in (`tray.json`) names its version; `status.json` names the watchdog's.
+A tray of another version (only a plain x.y.z is read; anything else is "unknown") is logged once per
+version and doesn't count as present for the trip pop-up, so Windows also shows the msg.exe message. The tray
+compares the other way: if its file on disk now matches the watchdog's version it starts that file
+(`--restarted` waits for the old copy's single-instance lock) and quits, never during a countdown; if not, it
+says once that it needs a sign-out.
+
 ## Files
 
 | Path (`C:\ProgramData\LoopMedic`) | Who writes | What |
@@ -58,7 +65,7 @@ restarted on them; the rollback copy lives in `/var/lib/loopmedic/update-previou
 | `checkup-period.json`, `checkups.json` | worker | monthly checkup: running totals for this period, and the saved reports |
 | `not-protecting-mail.json`, `last-error.json` | worker | "NOT PROTECTING" email sent this boot; the last start-up error (logged once an hour) |
 | `mail.json` | installer (template), you, worker (encrypts the password) | email alert settings; SYSTEM + Administrators only |
-| `control\` (Users: create files, change/delete those files; not the folder itself) | tray only - the worker never writes here | `pause.json` (until), `test.json` (requested), `cancel.json` (at + tripId), `poweroff.json` (at + tripId), `tray.json` (at), `health-reset.json` (at), `mail-test.json` (at) |
+| `control\` (Users: create files, change/delete those files; not the folder itself) | tray only - the worker never writes here | `pause.json` (until), `test.json` (requested), `cancel.json` (at + tripId), `poweroff.json` (at + tripId), `tray.json` (at + version), `health-reset.json` (at), `mail-test.json` (at) |
 
 The worker reads only **dates** from `control\` files and ignores everything else in them. Its own "power off now" for the helper (hotter, faster) goes in `poweroff-now.json` in the admin-only install folder: SYSTEM never writes into a folder users can change, so that write can't be redirected through a link.
 

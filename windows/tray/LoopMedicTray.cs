@@ -52,7 +52,13 @@ namespace LoopMedicTray
             string mutexName = "Local\\LoopMedicTray" + (args.Contains("--dir") ? "-" + (Path.GetFullPath(dir).ToLowerInvariant().GetHashCode() & 0x7fffffff) : "");
             using (var mutex = new Mutex(true, mutexName, out created))
             {
-                if (!created) return;
+                if (!created)
+                {
+                    // --restarted: the old copy is just quitting (version change) - wait for it instead of leaving.
+                    if (!args.Contains("--restarted")) return;
+                    try { created = mutex.WaitOne(15000); } catch (AbandonedMutexException) { created = true; }
+                    if (!created) return;
+                }
                 bool open = args.Contains("--open");
                 try { SetProcessDPIAware(); } catch { }
                 Application.EnableVisualStyles();
@@ -437,11 +443,12 @@ namespace LoopMedicTray
             if ((DateTime.Now - lastHeartbeat).TotalSeconds >= 5)
             {
                 lastHeartbeat = DateTime.Now;
-                WriteControl("tray.json", "at", DateTime.Now, false);
+                WriteControl("tray.json", "at", DateTime.Now, false, null, Updater.TrayVersion);
             }
 
             // A trip or test is running whenever status.json describes one (a test can show as WATCHING or PAUSED).
             bool tripping = Current.State != "OFFLINE" && Current.TripKind != null && Current.TripDeadline.HasValue;
+            CheckVersion(tripping);
             string tripKey = tripping ? (Current.TripId ?? Current.TripDeadline.Value.ToString("o")) : null;
             // A different trip than the open pop-up was made for (say a real trip right after a test): close it,
             // so its buttons can never act on the new trip. The next tick opens the right pop-up.
@@ -706,12 +713,13 @@ namespace LoopMedicTray
 
         // ---- actions
         // tripId: cancel / power-off-now name the trip they're for (from status.json); the watchdog ignores any other.
-        public bool WriteControl(string file, string field, DateTime value, bool showError, string tripId = null)
+        public bool WriteControl(string file, string field, DateTime value, bool showError, string tripId = null, string version = null)
         {
             try
             {
                 if (!Directory.Exists(controlDir)) { try { Directory.CreateDirectory(controlDir); } catch { } }   // the watchdog also recreates it
                 string extra = tripId != null ? ",\"tripId\":\"" + tripId.Replace("\\", "").Replace("\"", "") + "\"" : "";
+                if (version != null) extra += ",\"version\":\"" + version + "\"";
                 File.WriteAllText(Path.Combine(controlDir, file), "{\"" + field + "\":\"" + value.ToString("o", CultureInfo.InvariantCulture) + "\"" + extra + "}");
                 return true;
             }
@@ -823,6 +831,30 @@ namespace LoopMedicTray
             var once = new System.Windows.Forms.Timer { Interval = 2500 };
             once.Tick += delegate { once.Stop(); once.Dispose(); ShowPanel(); };
             once.Start();
+        }
+        // status.json names the watchdog's version. If this tray is another version (an update replaced the files but
+        // this copy kept running), restart from the file on disk when that one matches - never during a countdown -
+        // otherwise say so once. Protection never depends on the tray.
+        bool versionNoted;
+        void CheckVersion(bool tripping)
+        {
+            if (tripping || versionNoted || Current.State == "OFFLINE" || Current.Version.Length == 0 || Current.Version == Updater.TrayVersion) return;
+            versionNoted = true;
+            string onDisk = null;
+            try { var v = AssemblyName.GetAssemblyName(Application.ExecutablePath).Version; onDisk = v.Major + "." + v.Minor + "." + v.Build; } catch { }
+            if (onDisk == Current.Version)
+            {
+                try
+                {
+                    var args = Environment.GetCommandLineArgs().Skip(1).Where(a => a != "--restarted").Select(a => "\"" + a.Replace("\"", "") + "\"");
+                    System.Diagnostics.Process.Start(Application.ExecutablePath, string.Join(" ", args.Concat(new[] { "--restarted" })));
+                    ExitApp();
+                    return;
+                }
+                catch { }
+            }
+            ni.ShowBalloonTip(10000, "LoopMedic", "This tray app is version " + Updater.TrayVersion + ", LoopMedic is " + Current.Version +
+                ". Protection isn't affected. Sign out and back in (or run the installer again) to update the tray app.", ToolTipIcon.Warning);
         }
         void ExitApp()
         {

@@ -23,6 +23,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1316,6 +1317,7 @@ class TrayApp:
         self.popup_deadline = None
         self.panel_hidden_at = datetime.min
         self.last_heartbeat = datetime.min
+        self.version_noted = False
         self.last_problem = None
         self.pending_problem = None     # what we see now, waiting to prove it isn't a blip
         self.pending_since = datetime.now()
@@ -1490,7 +1492,7 @@ class TrayApp:
         self.notify()
         self.notify_last_poweroff()
         if (datetime.now() - self.last_heartbeat).total_seconds() >= 5:
-            if self.write_control("tray.json", "at", datetime.now(), False):
+            if self.write_control("tray.json", "at", datetime.now(), False, version=TRAY_VERSION):
                 self.last_heartbeat = datetime.now()
         self.act_pause.setText("Resume protection" if st.state == "PAUSED" else "Pause 30 min")
         self.act_relearn.setText(f"Relearn normal {st.cooler} speed")
@@ -1515,6 +1517,8 @@ class TrayApp:
         # a trip or test is running whenever status.json describes one (a test can show as WATCHING or PAUSED)
         tripping = st.state != "OFFLINE" and st.trip_kind is not None and st.trip_deadline is not None
         trip_key = (st.trip_id or st.trip_deadline) if tripping else None
+        if self.check_version(st, tripping):
+            return
         if tripping and trip_key != self.popup_deadline:   # a new trip (say a real one right after a test): new pop-up
             self.popup_deadline = trip_key
             self.show_popup(st)
@@ -1522,6 +1526,33 @@ class TrayApp:
             self.popup.close()   # cancelled elsewhere (or test over)
         if self.panel and self.panel.isVisible():
             self.panel.update()
+
+    def check_version(self, st, tripping):
+        """status.json names the service's version. If this tray is another version (an update replaced the files
+        but this copy kept running), restart from the file on disk when that one matches - never during a
+        countdown - otherwise say so once. True if the tray is quitting. Protection never depends on the tray."""
+        if tripping or self.version_noted or st.state == "OFFLINE" or not st.version or st.version == TRAY_VERSION:
+            return False
+        self.version_noted = True
+        on_disk = None
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "loopmedic.py"), encoding="utf-8") as f:
+                m = re.search(r'^VERSION = "(\d+\.\d+\.\d+)"', f.read(), re.M)
+            on_disk = m.group(1) if m else None
+        except OSError:
+            pass
+        if on_disk == st.version:
+            try:
+                subprocess.Popen([sys.executable, os.path.abspath(__file__)] + sys.argv[1:], start_new_session=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                QApplication.quit()
+                return True
+            except OSError:
+                pass
+        self.tray.showMessage("LoopMedic", f"This tray app is version {TRAY_VERSION}, LoopMedic is {st.version}. Protection isn't "
+                              "affected. Log out and back in (or run the installer again) to update the tray app.",
+                              QSystemTrayIcon.Warning, 10000)
+        return False
 
     def toggle_gpu(self):
         self.show_gpu = not self.show_gpu
@@ -1756,7 +1787,7 @@ class TrayApp:
         QApplication.beep()
 
     # ---- actions
-    def write_control(self, name, field, value, show_error, trip_id=None):
+    def write_control(self, name, field, value, show_error, trip_id=None, version=None):
         """trip_id: cancel / power-off-now name the trip they're for (from status.json); the service ignores any other."""
         try:
             path = os.path.join(self.a.control, name)
@@ -1764,6 +1795,8 @@ class TrayApp:
             doc = {field: value.astimezone().isoformat()}
             if trip_id is not None:
                 doc["tripId"] = trip_id
+            if version is not None:
+                doc["version"] = version
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(doc, f)
             os.replace(tmp, path)

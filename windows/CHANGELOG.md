@@ -60,6 +60,12 @@ LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers 
   kept in `update-previous\` until the next update. A tray app that doesn't check in after an update is
   reported (protection doesn't depend on it).
 
+- Tray and watchdog now check they're the same version. The tray names its version when it checks in; a
+  tray of another version (an update replaced the files, but an old copy kept running - say in another
+  user's session) is logged once and doesn't count as "the tray is there", so a power-off also shows the
+  plain Windows message. That tray restarts itself on the new file (never during a countdown), or says once
+  that it needs a sign-out if its file is old too.
+
 ## 2.4.0 — 2026-11-29
 
 - **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and

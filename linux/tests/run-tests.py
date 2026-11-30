@@ -493,6 +493,23 @@ def t_pump_seen_other_boot_ignored():
     return p
 
 
+def t_tray_version_mismatch_logged():
+    r = Rig("tray_version").start(duration=14)
+    time.sleep(3); ver = r.status().get("version")
+    r.control("tray.json", "at", datetime.now(), version=ver)          # same version: nothing logged
+    time.sleep(3)
+    r.control("tray.json", "at", datetime.now(), version="1.0.0")      # an old tray still running
+    time.sleep(3)
+    r.control("tray.json", "at", datetime.now(), version="1.0.0")
+    time.sleep(3)
+    r.control("tray.json", "at", datetime.now(), version="1.0.0\nFAKE LOG LINE")
+    r.wait(); log = r.log(); p = []
+    expect(log.count("Tray app is version 1.0.0,") == 1, "an old tray is logged once", p)
+    expect(f"Tray app is version {ver}," not in log, "a matching tray isn't logged", p)
+    expect("FAKE LOG LINE" not in log and "Tray app is version unknown," in log, "a junk version never reaches the log as-is", p)
+    return p
+
+
 def t_stall_logged():
     r = Rig("stall").start("--simulate-stall", 9, duration=18)
     r.wait(); p = []

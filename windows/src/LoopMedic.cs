@@ -300,6 +300,21 @@ namespace LoopMedic
             catch { return null; }
         }
         public static DateTime? Read(string name, string field) { DateTime w; return Read(name, field, out w); }
+        // The tray's check-in also names its version (tray.json). Only a plain x.y.z is taken; anything else
+        // reads as "unknown", so nothing a user writes there reaches the log as-is.
+        public static string TrayVersion()
+        {
+            string p = Path.Combine(Paths.Control, "tray.json");
+            try
+            {
+                var fi = new FileInfo(p);
+                if (!fi.Exists || fi.Length > 4096 || (fi.Attributes & FileAttributes.ReparsePoint) != 0) return null;
+                string v = Json.Str(Json.ReadFile(p, 4096), "version");
+                if (v == null) return "older than 2.5";
+                return Regex.IsMatch(v, "^[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4}$") ? v : "unknown";
+            }
+            catch { return null; }
+        }
         // Cancel / "power off now" count only for the trip they name (the tripId the tray copied from status.json),
         // and never when dated more than 5 s ahead. Without this, a request dated in the future (a clock that was
         // ahead when Cancel was pressed, a time change, or a hand-made file) would cancel later, real trips.
@@ -2049,6 +2064,7 @@ namespace LoopMedic
             double wakeGraceUntil = 0;
             bool sleepSimDone = false;
             DateTime lastMailTest = Clock.Now;   // only requests made after this start count
+            string trayMismatchLogged = null;
 
             while (true)
             {
@@ -2429,6 +2445,20 @@ namespace LoopMedic
                 }
 
                 Mail.Poll(now);   // mail.json changed? (cheap: a flag set by the file watcher)
+                // A tray of another version than this watchdog (an update replaced the files, but that copy kept
+                // running) counts as missing for the trip pop-up - it may not know this version's requests - and
+                // restarts itself on the new file. Logged once per version seen.
+                DateTime? trayAt = Control.Read("tray.json", "at");
+                if (trayAt.HasValue && Math.Abs((wall - trayAt.Value).TotalSeconds) < 15)
+                {
+                    string tv = Control.TrayVersion() ?? "unknown";
+                    if (tv == Program.Version) trayMismatchLogged = null;
+                    else if (tv != trayMismatchLogged)
+                    {
+                        trayMismatchLogged = tv;
+                        Log.Write("Tray app is version " + tv + ", the watchdog " + Program.Version + " - the tray restarts itself on the new version; until then a power-off also shows the plain Windows message.");
+                    }
+                }
                 DateTime? mailTest = Control.Read("mail-test.json", "at");
                 if (mailTest.HasValue && mailTest.Value > lastMailTest && mailTest.Value <= wall.AddMinutes(5) && (wall - mailTest.Value).TotalMinutes < 5)
                 {
@@ -2643,7 +2673,7 @@ namespace LoopMedic
                 Run("shutdown.exe", "/s /f /t " + (delay + 60) + " /c " + Quote(msg));
                 // The tray app shows its own pop-up; fall back to msg.exe (Pro/Enterprise only) when it isn't running.
                 DateTime? tray = Control.Read("tray.json", "at");
-                if (!(tray.HasValue && (wall - tray.Value).TotalSeconds < 15))
+                if (!(tray.HasValue && (wall - tray.Value).TotalSeconds < 15 && Control.TrayVersion() == Program.Version))
                     Run("msg.exe", "* /TIME:" + delay + " " + Quote(msg + " Powering off in " + delay + " seconds. To cancel the backup: shutdown /a"));
             }
             return t;
