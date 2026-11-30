@@ -273,6 +273,9 @@ def t_hotter_faster_during_countdown():
     r.wait(); log = r.log(); p = []
     expect("hotter, faster" in log, "countdown cut short when the CPU got hot", p)
     expect("(power off now)" in log, "helper powered off early", p)
+    expect(not os.path.exists(os.path.join(r.root, "control", "poweroff.json")),
+           "the watchdog wrote nothing into the user-writable control folder", p)
+    expect(os.path.exists(os.path.join(r.root, "poweroff-now.json")), "it used the admin-only poweroff-now.json", p)
     return p
 
 

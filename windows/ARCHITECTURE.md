@@ -49,9 +49,9 @@ this repo. The Linux tray does the same with `LoopMedic-Linux.tar.gz(.sig)` and 
 | `checkup-period.json`, `checkups.json` | worker | monthly checkup: running totals for this period, and the saved reports |
 | `not-protecting-mail.json`, `last-error.json` | worker | "NOT PROTECTING" email sent this boot; the last start-up error (logged once an hour) |
 | `mail.json` | installer (template), you, worker (encrypts the password) | email alert settings; SYSTEM + Administrators only |
-| `control\` (Users: Modify) | tray | `pause.json` (until), `test.json` (requested), `cancel.json` (at + tripId), `poweroff.json` (at + tripId), `tray.json` (at), `health-reset.json` (at), `mail-test.json` (at) |
+| `control\` (Users: create files, change/delete those files; not the folder itself) | tray only - the worker never writes here | `pause.json` (until), `test.json` (requested), `cancel.json` (at + tripId), `poweroff.json` (at + tripId), `tray.json` (at), `health-reset.json` (at), `mail-test.json` (at) |
 
-The worker reads only **dates** from `control\` files and ignores everything else in them.
+The worker reads only **dates** from `control\` files and ignores everything else in them. Its own "power off now" for the helper (hotter, faster) goes in `poweroff-now.json` in the admin-only install folder: SYSTEM never writes into a folder users can change, so that write can't be redirected through a link.
 
 ## Decision rules (every 2 s)
 
@@ -178,7 +178,7 @@ fresh, so it can never stop the watchdog.
 | Tray closed or crashed | protection unaffected; the helper uses msg.exe if the tray isn't alive |
 | Clock changes (DST, NTP, user) | monotonic durations |
 | A non-admin user stopping protection | can only write to `control\`. **Pause is the known lever:** any local user can pause for up to 30 min at a time and re-write it. Accepted: the tool assumes the users of the PC aren't hostile to it. It is a safety tool, not a security boundary. |
-| A malicious `control\` file | only a date is parsed. Size and type limits apply, and symlinks are refused on Linux. |
+| A malicious `control\` file | only a date is parsed. Size and type limits apply, links are refused (Windows: reparse points; Linux: O_NOFOLLOW). Nothing running as SYSTEM/root writes into `control\`. |
 | Tampering with the program files | admin-only ACL. The SYSTEM task never runs anything a normal user can edit. The ACL is set before any file is copied in, and only on a folder an administrator (or SYSTEM) owns: a standard user who made `C:\ProgramData\LoopMedic` first would own it and could rewrite its permissions later, so the installer moves such a folder (or a link/junction in its place) aside as `LoopMedic.untrusted-<date>` and makes a fresh one, owned by Administrators. Setup and the updater don't read settings from an untrusted folder. Uninstall removes links inside the folder as links first (and a folder that is itself a link as just the link), so it never deletes through one. |
 | A fake or altered update (hijacked account, swapped download) | refused unless signed with the release key, which never leaves the author's PC. The first download from the Releases page is trusted as-is (HTTPS from GitHub). |
 | Sensor noise / bad tach | jump rule; only a *stopped* pump trips |

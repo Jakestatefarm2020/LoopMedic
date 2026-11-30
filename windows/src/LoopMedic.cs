@@ -303,10 +303,14 @@ namespace LoopMedic
         // Cancel / "power off now" count only for the trip they name (the tripId the tray copied from status.json),
         // and never when dated more than 5 s ahead. Without this, a request dated in the future (a clock that was
         // ahead when Cancel was pressed, a time change, or a hand-made file) would cancel later, real trips.
-        public static bool ForTrip(string name, string tripId)
+        public static bool ForTrip(string name, string tripId) { return ForTripAt(Path.Combine(Paths.Control, name), tripId); }
+        // The watchdog's own "power off now" (hotter, faster) for the helper. It lives in the admin-only install
+        // folder, NOT in control\: SYSTEM never writes into the folder users can change, so a user can't redirect
+        // that write somewhere else (by emptying control\ and turning it into a link).
+        public static string NowPath { get { return Path.Combine(Paths.Root, "poweroff-now.json"); } }
+        public static bool ForTripAt(string p, string tripId)
         {
             if (string.IsNullOrEmpty(tripId)) return false;
-            string p = Path.Combine(Paths.Control, name);
             try
             {
                 var fi = new FileInfo(p);
@@ -319,7 +323,8 @@ namespace LoopMedic
             catch { return false; }
         }
         // control\ is where the tray app checks in and drops requests. If it's missing (deleted, or a hand-made
-        // install folder), recreate it with the installer's permission: Users may modify. Without it the tray
+        // install folder), recreate it with the installer's permissions: Users may create files in it and change
+        // or delete those files, but not delete, rename or re-attribute the folder itself. Without it the tray
         // can't check in, and every trip would also show the plain msg.exe fallback box.
         public static void EnsureFolder()
         {
@@ -328,33 +333,24 @@ namespace LoopMedic
                 if (Directory.Exists(Paths.Control)) return;
                 Directory.CreateDirectory(Paths.Control);
                 var sec = Directory.GetAccessControl(Paths.Control);
-                sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
-                    new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinUsersSid, null),
-                    System.Security.AccessControl.FileSystemRights.Modify,
-                    System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit,
+                var users = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinUsersSid, null);
+                sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(users,
+                    System.Security.AccessControl.FileSystemRights.ReadAndExecute | System.Security.AccessControl.FileSystemRights.CreateFiles,
+                    System.Security.AccessControl.InheritanceFlags.None,
                     System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
+                sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(users,
+                    System.Security.AccessControl.FileSystemRights.Modify,
+                    System.Security.AccessControl.InheritanceFlags.ObjectInherit,
+                    System.Security.AccessControl.PropagationFlags.InheritOnly, System.Security.AccessControl.AccessControlType.Allow));
                 Directory.SetAccessControl(Paths.Control, sec);
-                Log.Write("control folder was missing - recreated it (Users: modify).");
+                Log.Write("control folder was missing - recreated it (Users: add and change files).");
             }
             catch (Exception e) { Log.Write("control folder is missing and couldn't be recreated: " + e.Message); }
         }
-        public static void Write(string name, string field, DateTime value)
+        public static void WriteNow(DateTime at, string tripId)
         {
-            try
-            {
-                Directory.CreateDirectory(Paths.Control);
-                File.WriteAllText(Path.Combine(Paths.Control, name), "{\"" + field + "\":\"" + Json.Iso(value) + "\"}");
-            }
-            catch { }
-        }
-        public static void WriteForTrip(string name, DateTime at, string tripId)
-        {
-            try
-            {
-                Directory.CreateDirectory(Paths.Control);
-                File.WriteAllText(Path.Combine(Paths.Control, name), Json.Ser.Serialize(new Dictionary<string, object> { { "at", Json.Iso(at) }, { "tripId", tripId } }));
-            }
-            catch { }
+            try { Json.WriteAtomic(NowPath, new Dictionary<string, object> { { "at", Json.Iso(at) }, { "tripId", tripId } }); }
+            catch (Exception e) { Log.Write("Couldn't hand \"power off now\" to the helper: " + e.Message); }
         }
     }
 
@@ -2220,7 +2216,7 @@ namespace LoopMedic
                         {
                             trip.HotFastSent = true;
                             Log.Write("CPU at " + F(temp) + " C during the countdown - powering off now (hotter, faster).");
-                            Control.WriteForTrip("poweroff.json", wall, trip.Id);
+                            Control.WriteNow(wall, trip.Id);
                         }
                     }
                     else trip.HotSince = null;
@@ -2820,7 +2816,7 @@ namespace LoopMedic
             while (sw.Elapsed.TotalSeconds < o.Delay && !o.SelfTestRun)
             {
                 if (Control.ForTrip("cancel.json", o.TripId)) { Log.Write("cancelled from the tray - not powering off.", p); return 0; }
-                if (Control.ForTrip("poweroff.json", o.TripId)) { Log.Write("\"Power off now\" requested.", p); nowPressed = true; break; }
+                if (Control.ForTrip("poweroff.json", o.TripId) || Control.ForTripAt(Control.NowPath, o.TripId)) { Log.Write("\"Power off now\" requested.", p); nowPressed = true; break; }
                 Thread.Sleep(250);
             }
             if (o.SelfTestRun) Thread.Sleep(TimeSpan.FromSeconds(Math.Min(o.Delay, 5)));

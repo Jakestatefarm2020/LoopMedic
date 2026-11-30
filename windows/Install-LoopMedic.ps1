@@ -190,8 +190,13 @@ if (Test-Path $mailNew) {
 
 # control\ is the one folder users may write: the tray app drops pause/test/cancel requests here.
 # The watchdog only ever reads dates out of these files.
+# Users: list the folder and create files in it, and change/delete the files inside - but not delete, rename or
+# re-attribute the folder itself. (Older installs gave Modify on the folder too: /remove drops that first.)
+# The watchdog never writes in here (its own "power off now" goes in the admin-only folder).
 New-Item -ItemType Directory -Force "$Dest\control" | Out-Null
-& icacls.exe "$Dest\control" /grant 'Users:(OI)(CI)M' | Out-Null
+& icacls.exe "$Dest\control" /remove:g '*S-1-5-32-545' | Out-Null
+& icacls.exe "$Dest\control" /grant '*S-1-5-32-545:(RX,WD)' '*S-1-5-32-545:(OI)(IO)M' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Couldn't set the control folder's permissions (icacls exit $LASTEXITCODE)." }
 
 # ---- Event Viewer source (Windows Logs > Application > LoopMedic) ----
 try { if (-not [Diagnostics.EventLog]::SourceExists('LoopMedic')) { New-EventLog -LogName Application -Source 'LoopMedic' } }

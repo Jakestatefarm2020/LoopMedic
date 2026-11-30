@@ -42,6 +42,12 @@ LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers 
   it, and if the folder itself is a link only the link is removed - so it can never delete what a link points
   at, whatever PowerShell version runs it. (Not a known bug: Windows PowerShell 5.1 already doesn't follow them.)
 
+- Security: the watchdog (SYSTEM) no longer writes into the control folder, the one folder normal users can
+  change. Its own "power off now" (CPU got hotter during a countdown) now goes in the admin-only install
+  folder, so a user can't redirect that write by swapping the control folder for a link. The control folder's
+  permissions are also narrower: users can create and change files in it, but not delete, rename or
+  re-attribute the folder itself (updates fix this on existing installs).
+
 ## 2.4.0 — 2026-11-29
 
 - **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and
