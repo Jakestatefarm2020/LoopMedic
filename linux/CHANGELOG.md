@@ -14,6 +14,11 @@ LoopMedic for Linux. The Windows version (../windows) keeps the same version num
   can't cancel the real trip). One test every 5 minutes at most - the tray says when the next one is
   available. Before, asking for a test over and over kept every real check off, showing only "TEST".
 
+- Fixed: waking from sleep can't cause an instant power-off. Windows' clock keeps counting while the PC
+  sleeps, so a pump or CPU watch that had just started before a sleep could finish on the first reading
+  after waking (fans can read 0 for a moment while waking up). Now every watch starts again after a sleep,
+  with 20 s to settle first. A slow sensor read is not treated as a sleep. Linux does the same for parity.
+
 ## 2.4.0 — 2026-11-29
 
 - **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and

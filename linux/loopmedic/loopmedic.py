@@ -28,6 +28,7 @@ Test switches:
   --simulate-pump N       pretend the pump reads N rpm
   --simulate-healthy S    ...but read a healthy 2400 rpm for the first S seconds
   --simulate-stall N      freeze one check for N extra seconds
+  --simulate-sleep N      pretend the PC slept N seconds (at --simulate-sleep-at S, default 10)
   --duration N            stop after N seconds
   --selftest-interval-hours H, --selftest-min-uptime S, --fake-selftest-fail FILE
   --test-mail             send one test email with mail.json now, and exit (0 = sent)
@@ -1552,6 +1553,8 @@ def main(argv=None):
     ap.add_argument("--simulate-healthy", type=int, default=0)
     ap.add_argument("--duration", type=int, default=0)
     ap.add_argument("--simulate-stall", type=int, default=0, help="freeze one check for N extra seconds (tests the Stalled log line)")
+    ap.add_argument("--simulate-sleep", type=int, default=0, help="pretend the PC slept N seconds (tests the after-wake reset)")
+    ap.add_argument("--simulate-sleep-at", type=int, default=10, help="when --simulate-sleep happens (seconds after start)")
     ap.add_argument("--selftest-interval-hours", type=float, default=24 * 30)
     ap.add_argument("--selftest-min-uptime", type=float, default=600)
     ap.add_argument("--fake-selftest-fail", default="", help="tests: if this file exists, the self-test fails")
@@ -1902,6 +1905,13 @@ def main(argv=None):
                 health = None
     cpu_load = CpuLoad(a.proc)
     last_wake = started
+    # After a sleep, no trip for WAKE_GRACE_S and every trip timer starts again (as on Windows). The monotonic
+    # clock stops while suspended, so a sleep shows up only as CLOCK_BOOTTIME running ahead of it; fans can read
+    # 0 for a moment while waking up, and a timer started just before the sleep shouldn't finish on that.
+    WAKE_GRACE_S = 20
+    wake_grace_until = 0.0
+    last_boot_clock = boot_clock()
+    sleep_offset = 0.0              # tests: --simulate-sleep adds to the boot clock
     last_mail_test = datetime.now()
 
     def run_selftest():
@@ -1985,6 +1995,18 @@ def main(argv=None):
             # (up to 20 lines an hour). The monotonic clock stops during suspend, so sleep doesn't count.
             gap = mono - last_check
             last_check = mono
+            if a.simulate_sleep > 0 and not sleep_offset and elapsed >= a.simulate_sleep_at:
+                sleep_offset = float(a.simulate_sleep)
+            boot_now = boot_clock() + sleep_offset
+            slept = (boot_now - last_boot_clock) - gap
+            last_boot_clock = boot_now
+            if slept >= 10:
+                log(f"Woke up from sleep ({slept:.0f} s)" + (" while watching - the watch starts again" if pump_bad_since is not None or hot_since is not None
+                                                         or never_spun_since is not None else "") + f"; {WAKE_GRACE_S} s to settle.")
+                pump_bad_since = hot_since = never_spun_since = None
+                pump_null_since = temp_null_since = pump_slow_since = None
+                wake_grace_until = mono + WAKE_GRACE_S
+                last_wake = mono
             if gap >= 10:
                 last_wake = mono   # after a sleep or a long stall, readings settle before health sampling resumes
                 if stall_hour != now.hour:
@@ -2145,7 +2167,7 @@ def main(argv=None):
                 degraded.append(f"{Pw} sensor not responding - {pw} NOT watched right now.")
             if temp_null_since and mono - temp_null_since >= 30:
                 degraded.append("CPU temperature not responding.")
-            in_grace = elapsed < grace_s
+            in_grace = elapsed < grace_s or mono < wake_grace_until
             never_spun_line = (f"{Pw} has read {fmt(rpm)} rpm since boot - cable moved? {Pw} trip held until it spins; "
                                "the CPU trip and a hot-at-idle check still work.")
             if (pump or simulating) and not pump_ever_ok and not in_grace and rpm is not None:

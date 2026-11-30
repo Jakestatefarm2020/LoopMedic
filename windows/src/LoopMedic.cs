@@ -14,7 +14,7 @@
 // power off now / heartbeat). Those files are only ever parsed as dates - never run.
 //
 // Testing switches (worker): --dry-run --once --duration N --simulate-pump N --simulate-healthy S
-//   --simulate-stall N --fake-sensors FILE --root DIR --no-eventlog
+//   --simulate-stall N --simulate-sleep N [--simulate-sleep-at S] --fake-sensors FILE --root DIR --no-eventlog
 //   --selftest-interval-hours H --selftest-min-uptime S --crash-after S --hang-after S
 
 using System;
@@ -46,7 +46,7 @@ namespace LoopMedic
         public string Root;
         public bool DryRun, Once, NoEventLog, SelfTestRun, RootGiven, AllowDowngrade, ApplyDryRun;
         public string Package, Signature, TestKey;   // --apply-update
-        public int Duration, SimulateStall, SimulateHealthy, Delay = 30, CrashAfter, HangAfter, Parent;
+        public int Duration, SimulateStall, SimulateSleep, SimulateSleepAt = 10, SimulateHealthy, Delay = 30, CrashAfter, HangAfter, Parent;
         public double SimulatePump = -1, SelfTestIntervalHours = 24 * 30, SelfTestMinUptime = 600, CheckupMinDays = Checkup.MinDays;
         public string FakeSensors, TripStarted, TripId, Reason = "", Kind = "pump";
         public List<string> PassThrough = new List<string>();   // what the supervisor hands to the worker
@@ -80,6 +80,8 @@ namespace LoopMedic
                     case "--self-test": o.SelfTestRun = true; break;
                     case "--duration": o.Duration = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--simulate-stall": o.SimulateStall = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
+                    case "--simulate-sleep": o.SimulateSleep = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
+                    case "--simulate-sleep-at": o.SimulateSleepAt = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--simulate-healthy": o.SimulateHealthy = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--simulate-pump": o.SimulatePump = ParseDouble(next(), -1); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--crash-after": o.CrashAfter = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
@@ -1986,11 +1988,18 @@ namespace LoopMedic
                 : null;
             if (health != null) health.Analyze(Clock.Now);
             double lastWakeMono = started;
+            // After a sleep, no trip for WakeGraceSeconds and every trip timer starts again: Windows' monotonic clock
+            // keeps counting while asleep, so a timer started just before the sleep would otherwise look "long
+            // enough" on the first reading after waking (fans can read 0 for a moment while waking up).
+            const double WakeGraceSeconds = 20;
+            double wakeGraceUntil = 0;
+            bool sleepSimDone = false;
             DateTime lastMailTest = Clock.Now;   // only requests made after this start count
 
             while (true)
             {
                 Thread.Sleep(TimeSpan.FromSeconds(pollSeconds));
+                if (o.SimulateSleep > 0 && !sleepSimDone && Clock.Mono - started >= o.SimulateSleepAt) { sleepSimDone = true; Thread.Sleep(TimeSpan.FromSeconds(o.SimulateSleep)); }
                 double readStart = Clock.Mono;
                 if (o.SimulateStall > 0 && !stallSimDone && readStart - started >= 4) { stallSimDone = true; Thread.Sleep(TimeSpan.FromSeconds(o.SimulateStall)); }
                 if (o.CrashAfter > 0 && readStart - started >= o.CrashAfter) { Log.Write("TEST: simulated crash."); Environment.Exit(1); }
@@ -2010,8 +2019,19 @@ namespace LoopMedic
                     if (stallHour != wall.Hour) { stallHour = wall.Hour; stallCount = 0; }
                     stallCount++;
                     // A quick sensor read inside a long gap means the whole PC paused (sleep), not the read.
-                    string why = gap >= 300 || wallGap >= 300 || now - readStart < gap / 2 ? "PC probably asleep" :"the sensor read itself took " + (now - readStart).ToString("0.0", CultureInfo.InvariantCulture) + " s";
+                    bool asleep = gap >= 300 || wallGap >= 300 || now - readStart < gap / 2;
+                    string why = asleep ? "PC probably asleep" :"the sensor read itself took " + (now - readStart).ToString("0.0", CultureInfo.InvariantCulture) + " s";
                     if (stallCount <= 20) Log.Write("Stalled: no check for " + gap.ToString("0", CultureInfo.InvariantCulture) + " s (" + why + ").");
+                    // Only after a sleep: a slow sensor read is NOT a sleep, and resetting the timers then could
+                    // hold off a real trip for as long as the reads stay slow.
+                    if (asleep)
+                    {
+                        if (pumpBadSince.HasValue || hotSince.HasValue || neverSpunSince.HasValue)
+                            Log.Write("Woke up while watching - the watch starts again after " + F(WakeGraceSeconds) + " s to settle.");
+                        pumpBadSince = null; hotSince = null; neverSpunSince = null;
+                        pumpNullSince = null; tempNullSince = null; pumpSlowSince = null;
+                        wakeGraceUntil = now + WakeGraceSeconds;
+                    }
                     else if (stallCount == 21) Log.Write("Stalled: more than 20 this hour - not logging the rest until the next hour.");
                 }
                 lastCheck = now; lastCheckWall = wall;
@@ -2155,7 +2175,7 @@ namespace LoopMedic
                 if (selfTestProblem != null) degraded.Add(selfTestProblem);
                 if (pumpNullSince.HasValue && now - pumpNullSince.Value >= 30) degraded.Add(Pw + " sensor not responding - " + pw + " NOT watched right now.");
                 if (tempNullSince.HasValue && now - tempNullSince.Value >= 30) degraded.Add("CPU temperature not responding.");
-                bool inGrace = elapsed < graceSeconds;
+                bool inGrace = elapsed < graceSeconds || now < wakeGraceUntil;
                 bool pumpNeverSpun = (pump != null || simulating) && !pumpEverOk && !inGrace && rpm.HasValue;
                 string neverSpunLine = Pw + " has read " + F(rpm) + " rpm since boot - cable moved? " + Pw + " trip held until it spins; the CPU trip and a hot-at-idle check still work.";
                 if (pumpNeverSpun) degraded.Add(neverSpunLine);

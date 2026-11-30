@@ -416,6 +416,21 @@ def t_bad_temp_reading():
     return p
 
 
+def t_sleep_restarts_trip_timers():
+    # The pump reads 0 and the 10 s watch starts, then the PC sleeps 15 s. Windows' clock counts the sleep,
+    # so before the fix the first reading after waking tripped at once. Now: 20 s to settle, then a full
+    # new watch - and a pump that's really dead still trips.
+    r = Rig("sleep_reset", temp=70).start("--simulate-sleep", 15, "--simulate-sleep-at", 14, duration=74)
+    time.sleep(7); r.push(pump=0)
+    time.sleep(31); st1 = r.status()          # ~9 s after waking
+    r.wait(); log = r.log(); p = []
+    expect("PC probably asleep" in log, "sleep detected", p)
+    expect("Woke up while watching" in log, "watch restarted after waking", p)
+    expect(st1["state"] != "TRIPPED", f"no instant trip after waking: {st1['state']}", p)
+    expect("DRY RUN - trip: pump at 0 rpm" in log, "dead pump still trips after the settle time", p)
+    return p
+
+
 def t_stall_logged():
     r = Rig("stall").start("--simulate-stall", 9, duration=22)
     r.wait(); p = []
