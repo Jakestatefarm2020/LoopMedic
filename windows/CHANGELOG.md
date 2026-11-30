@@ -31,6 +31,13 @@ LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers 
   back - the pump was treated as "never spun since boot" (only the CPU trip and the stricter never-spun rule
   were left). Kept in pump-seen.json, for this boot and this pump sensor only.
 
+- Security: the installer only uses C:\ProgramData\LoopMedic if an administrator (or SYSTEM) owns it.
+  Standard users can create folders in ProgramData, and whoever owns a folder can change its permissions,
+  so a folder made before LoopMedic was installed could later have had its program swapped. Such a folder
+  (or a link in its place) is now moved aside as `LoopMedic.untrusted-<date>` - kept, never deleted - and a
+  fresh one is made. The folder is also locked down before any file is copied in, and setup / the updater
+  don't take settings from a folder they can't trust.
+
 ## 2.4.0 — 2026-11-29
 
 - **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and

@@ -6,6 +6,27 @@ choose the CPU temperature limit -> safe test (no shutdown) -> install.
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 
+# Settings are only trusted from an install folder that belongs to an administrator (or SYSTEM) (a folder a standard
+# user made first isn't LoopMedic's - the installer moves it aside).
+function Test-AdminSid([string]$Sid) {
+    # Administrators, SYSTEM, TrustedInstaller - or an account in the local Administrators group (on many PCs a
+    # folder an admin makes is owned by their own account, not by the group).
+    if ($Sid -in 'S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464') { return $true }
+    try {
+        foreach ($m in @(([ADSI]'WinNT://./Administrators,group').psbase.Invoke('Members'))) {
+            $bytes = $m.GetType().InvokeMember('objectSid', 'GetProperty', $null, $m, $null)
+            if ((New-Object Security.Principal.SecurityIdentifier($bytes, 0)).Value -eq $Sid) { return $true }
+        }
+    } catch { }
+    return $false
+}
+function Test-TrustedFolder([string]$Path) {
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+        return (Test-AdminSid (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value)
+    } catch { return $false }
+}
 function Show-Step([string]$t) { Write-Host ''; Write-Host "=== $t ===" -ForegroundColor Cyan }
 function Exit-Setup([int]$code) { Write-Host ''; Read-Host 'Press Enter to close' | Out-Null; exit $code }
 function Read-YesNo([string]$q) {
@@ -157,7 +178,8 @@ try {
     # Already installed? Offer to keep those settings if they still match this PC.
     $keep = $false
     # PumpGuard = LoopMedic's old name: an upgrade from it can keep its settings too
-    $oldPath = @('C:\ProgramData\LoopMedic\config.json', 'C:\ProgramData\PumpGuard\config.json') | Where-Object { Test-Path $_ } | Select-Object -First 1
+    $oldPath = @('C:\ProgramData\LoopMedic\config.json', 'C:\ProgramData\PumpGuard\config.json') |
+        Where-Object { (Test-Path $_) -and (Test-TrustedFolder (Split-Path $_)) } | Select-Object -First 1
     if (-not $oldPath) { $oldPath = 'C:\ProgramData\LoopMedic\config.json' }
     if (Test-Path $oldPath) {
         try {
@@ -350,7 +372,7 @@ try {
     $mailHere = Join-Path $here 'mail.json'
     Remove-Item $mailHere -Force -ErrorAction SilentlyContinue
     $mailOld = $null
-    try { if (Test-Path $mailLive) { $mailOld = Get-Content $mailLive -Raw | ConvertFrom-Json } } catch { }
+    try { if ((Test-Path $mailLive) -and (Test-TrustedFolder (Split-Path $mailLive))) { $mailOld = Get-Content $mailLive -Raw | ConvertFrom-Json } } catch { }
     Write-Host 'LoopMedic can email you when it powers this PC off, when a warning starts or clears, if its self-test fails, and if it can''t protect this PC at all.'
     Write-Host 'This needs a mail server you can send through (SMTP), e.g. your email provider''s, with an app password.'
     $askMail = if ($mailOld -and $mailOld.Enabled) { "Email alerts are already on (to $($mailOld.To)). Change them?" }

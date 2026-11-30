@@ -15,6 +15,43 @@ $RunKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) { throw 'Run this as admin.' }
 
+# The install folder must belong to an administrator (or SYSTEM). Standard users can create folders in ProgramData,
+# and whoever owns a folder can always change its permissions - so a folder someone made before LoopMedic was
+# installed could later get their own LoopMedic.exe, which the task runs as SYSTEM. Such a folder (or a link /
+# junction in its place) is renamed aside, never used and never deleted through; a fresh one is made instead.
+function Test-AdminSid([string]$Sid) {
+    # Administrators, SYSTEM, TrustedInstaller - or an account in the local Administrators group (on many PCs a
+    # folder an admin makes is owned by their own account, not by the group).
+    if ($Sid -in 'S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464') { return $true }
+    try {
+        foreach ($m in @(([ADSI]'WinNT://./Administrators,group').psbase.Invoke('Members'))) {
+            $bytes = $m.GetType().InvokeMember('objectSid', 'GetProperty', $null, $m, $null)
+            if ((New-Object Security.Principal.SecurityIdentifier($bytes, 0)).Value -eq $Sid) { return $true }
+        }
+    } catch { }
+    return $false
+}
+function Test-TrustedFolder([string]$Path) {
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+        return (Test-AdminSid (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value)
+    } catch { return $false }
+}
+function Initialize-InstallFolder {
+    if ((Test-Path -LiteralPath $Dest) -and -not (Test-TrustedFolder $Dest)) {
+        $aside = "$Dest.untrusted-" + (Get-Date -Format 'yyyyMMdd-HHmmss')
+        Rename-Item -LiteralPath $Dest -NewName (Split-Path $aside -Leaf)
+        Write-Host "$Dest wasn't made by an administrator - moved it aside to $aside and starting a fresh folder (re-run setup if your settings were in it)."
+    }
+    if (-not (Test-Path -LiteralPath $Dest)) { New-Item -ItemType Directory $Dest | Out-Null }
+    # Locked down BEFORE any file goes in: SYSTEM + Administrators full, Users read/run. (SIDs, not names: they
+    # work in every Windows language.)
+    & icacls.exe $Dest /setowner '*S-1-5-32-544' | Out-Null
+    & icacls.exe $Dest /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Couldn't lock down $Dest (icacls exit $LASTEXITCODE)." }
+}
+
 function Stop-LoopMedic {
     # The task, then anything still running from the install folder - matched by exact path, nothing else.
     if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
@@ -46,7 +83,7 @@ function Remove-PumpGuard {
     Start-Sleep -Milliseconds 800
     if (Test-Path $old) {
         if (-not $Uninstall) {
-            New-Item -ItemType Directory -Force $Dest | Out-Null
+            Initialize-InstallFolder
             foreach ($f in 'pumpguard.log', 'pumpguard.log.old') {
                 if (Test-Path "$old\$f") { Copy-Item "$old\$f" (Join-Path $Dest ($f -replace '^pumpguard', 'pumpguard-before-rename')) -Force }
             }
@@ -98,6 +135,7 @@ foreach ($set in @(@{ c = $checks; req = $true }, @{ c = $optional; req = $false
 if ($null -ne $cfg.PumpStoppedRpm -and [double]$cfg.PumpStoppedRpm -ge [double]$cfg.PumpMinRpm) { throw 'config.json: PumpStoppedRpm must be below PumpMinRpm.' }
 
 # ---- program files go in an admin-only folder: a SYSTEM task must not run files normal users can edit ----
+Initialize-InstallFolder
 New-Item -ItemType Directory -Force "$Dest\lhm" | Out-Null
 Copy-Item $exeFrom $Exe -Force
 $exeConfig = "$exeFrom.config"
@@ -106,7 +144,6 @@ if ($trayFrom) { Copy-Item $trayFrom $TrayExe -Force }
 Copy-Item (Join-Path $Src 'config.json') $Dest -Force
 Copy-Item $limits $Dest -Force
 Copy-Item (Join-Path $lhmFrom '*.dll') "$Dest\lhm" -Force
-& icacls.exe $Dest /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' 'Users:(OI)(CI)RX' | Out-Null
 
 # ---- mail.json: email alerts (optional). Setup may have made one next to this script; otherwise a switched-off
 #      template is written once and then left alone (updates keep your mail settings). The watchdog encrypts a
