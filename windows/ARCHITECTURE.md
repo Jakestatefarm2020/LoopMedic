@@ -163,8 +163,10 @@ last 3 days (≥ 18 samples) with the normal:
 - ≥ `HealthWarnPercent` (12 %) slower in any band: `EARLY WARNING` log line, `healthWarning` {id, text} in
   status.json (the tray shows it once per id as a notification, never in the panel), and an email.
   Repeats after 7 days or 5 points worse; clears below half the threshold.
-- ≥ 12 % faster with nothing slower: the curve was changed, so the samples and normal are reset and
-  learning starts again. `control\health-reset.json` (tray: Relearn) does the same on request.
+- ≥ 12 % faster with nothing slower: also a warning (same repeat/clear rules), because a pump running dry
+  or with air in it often spins faster. (Before, it was taken as a changed curve and relearned silently.)
+  `control\health-reset.json` (tray: Relearn) resets the samples and normal when the speed was changed
+  on purpose.
 
 Known limit: a pump that follows the liquid temperature runs slower in a colder room, which looks like wear.
 That's one reason it is experimental and warning-only.

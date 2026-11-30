@@ -962,7 +962,8 @@ def t_health_slow_decline_and_raise():
     p = []
     expect("Learned the normal" in e.log() and "EARLY WARNING" not in e.log(), "no verdict until a full 3 days after learning", p)
     expect("Learned the normal pump speed: 2,400 rpm" in a.log() and "EARLY WARNING" in a.log(), "slow decline caught against the fixed normal", p)
-    expect("Learning the new normal" in b.log() and "EARLY WARNING" not in b.log(), "faster = setting changed -> relearn", p)
+    expect("EARLY WARNING: Your pump has run 17% faster" in b.log() and "air in it or low coolant" in b.log()
+           and "Learning the new normal" not in b.log(), "faster -> early warning (air / low coolant?), not a silent relearn", p)
     expect("EARLY WARNING" not in c.log(), "steady pump never warns", p)
     expect("EARLY WARNING" not in d.log(), "no warning before 5 days", p)
     return p

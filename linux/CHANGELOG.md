@@ -59,6 +59,11 @@ LoopMedic for Linux. The Windows version (../windows) keeps the same version num
   log and the monthly checkup only, so a game running the CPU warm can't set off anything. Needs a CPU load
   reading; the CPU trip is unchanged.
 
+- Changed (early warning, experimental): a pump running 12 % or more FASTER than its learned normal now gets
+  a warning too ("air in it or low coolant? check the loop"), instead of being relearned silently as a
+  changed speed setting. A pump running dry or with air in it often spins faster. Changed the speed on
+  purpose? Tray > Relearn normal pump speed, as for a slower pump.
+
 ## 2.4.0 — 2026-11-29
 
 - **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and

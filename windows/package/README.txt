@@ -449,9 +449,10 @@ first 5 minutes after start or waking, not while paused or alarming.
   center) and an "EARLY WARNING" line in the log - plus an email if
   email alerts are on. It repeats after a week, or sooner if it gets
   5% worse. It is never a power-off and never shows in the panel.
-* Changed the pump speed on purpose (a new curve in your cooler app)?
-  Faster than normal is noticed and relearned by itself. If you made it
-  SLOWER, right-click the shield > Relearn normal pump speed.
+* Running FASTER than normal warns too: a pump with air in it or low
+  coolant often spins faster. Changed the pump speed on purpose (a new
+  curve in your cooler app)? Right-click the shield > Relearn normal
+  pump speed.
 
 The samples are in health-samples.jsonl (60 days kept) next to the log.
 

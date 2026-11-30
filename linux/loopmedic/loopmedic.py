@@ -532,7 +532,8 @@ class Health:
         cut = now - timedelta(days=self.recent_days)
         if self.normal_until and cut < self.normal_until:
             return
-        worst, worst_band, w_base, w_recent, fastest = 0.0, None, 0.0, 0.0, 0.0
+        worst, worst_band, w_base, w_recent = 0.0, None, 0.0, 0.0
+        fastest, fast_band, f_base, f_recent = 0.0, None, 0.0, 0.0
         for b, base in self.normal.items():
             recent = [s[1][b][0] for s in usable if s[0] >= cut and b in s[1]]
             if len(recent) < 18:
@@ -541,24 +542,34 @@ class Health:
             drop = 1 - r / base
             if drop > worst:
                 worst, worst_band, w_base, w_recent = drop, b, base, r
-            fastest = max(fastest, -drop)
+            if -drop > fastest:
+                fastest, fast_band, f_base, f_recent = -drop, b, base, r
         cap = self.what[:1].upper() + self.what[1:]
-        if fastest >= self.warn and worst < self.warn:
-            self._relearn(now, f"{cap} runs {fastest * 100:.0f}% faster than its learned normal - its speed setting was probably changed. "
-                               f"Learning the new normal (about {self.learn_days:g} days).")
-            return
-        if worst_band and worst >= self.warn:
-            if not self.warned_at or (now - self.warned_at).total_seconds() >= 7 * 86400 or worst >= self.warned_drop + 0.05:
-                self.warned_at, self.warned_drop = now, worst
-                self.warning = (f"Your {self.what} has run {worst * 100:.0f}% slower than its normal over the last {self.recent_days:g} days "
-                                f"({w_recent:,.0f} rpm vs {w_base:,.0f} rpm{'' if worst_band == 'all' else ' at ' + worst_band + ' CPU load'}). "
-                                f"{cap}s often slow down as they wear out - check it soon. LoopMedic is still protecting this PC. "
-                                f"If you lowered the {self.what} speed on purpose, use the tray menu > Relearn normal {self.what} speed.")
+        # Slower = wear. Faster (with nothing slower) used to be taken as a changed speed setting and relearned
+        # silently - but a pump running dry or with air in it often spins FASTER. So it warns too; Relearn (tray)
+        # is the way to say "I changed it on purpose".
+        slow_warn = bool(worst_band) and worst >= self.warn
+        fast_warn = not slow_warn and bool(fast_band) and fastest >= self.warn
+        if slow_warn or fast_warn:
+            size = worst if slow_warn else fastest
+            if not self.warned_at or (now - self.warned_at).total_seconds() >= 7 * 86400 or size >= self.warned_drop + 0.05:
+                self.warned_at, self.warned_drop = now, size
+                if slow_warn:
+                    self.warning = (f"Your {self.what} has run {worst * 100:.0f}% slower than its normal over the last {self.recent_days:g} days "
+                                    f"({w_recent:,.0f} rpm vs {w_base:,.0f} rpm{'' if worst_band == 'all' else ' at ' + worst_band + ' CPU load'}). "
+                                    f"{cap}s often slow down as they wear out - check it soon. LoopMedic is still protecting this PC. "
+                                    f"If you lowered the {self.what} speed on purpose, use the tray menu > Relearn normal {self.what} speed.")
+                else:
+                    self.warning = (f"Your {self.what} has run {fastest * 100:.0f}% faster than its normal over the last {self.recent_days:g} days "
+                                    f"({f_recent:,.0f} rpm vs {f_base:,.0f} rpm{'' if fast_band == 'all' else ' at ' + fast_band + ' CPU load'}). "
+                                    + ("A pump with air in it or low coolant often spins faster - check the loop. " if self.what == "pump" else "")
+                                    + f"LoopMedic is still protecting this PC. If you raised the {self.what} speed on purpose, use the tray "
+                                    f"menu > Relearn normal {self.what} speed.")
                 self.log("EARLY WARNING: " + self.warning, 4)
                 self._save()
                 if self.notify:
                     self.notify("warn", self.warning)
-        elif self.warned_at and worst < self.warn / 2:
+        elif self.warned_at and worst < self.warn / 2 and fastest < self.warn / 2:
             self.log(f"Early warning cleared: the {self.what} is back to its normal speed.")
             self.warned_at, self.warned_drop, self.warning = None, 0.0, None
             self._save()

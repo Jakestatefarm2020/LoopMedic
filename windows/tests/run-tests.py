@@ -884,10 +884,10 @@ def t_health_speed_setting_raised():
     health_history(r, 30, lambda ago: 2800 if ago <= 3 else 2400)    # pump curve changed upwards
     r.start(duration=6)
     r.wait(); log = r.log(); p = []
-    expect("faster than its learned normal" in log and "Learning the new normal" in log, "faster = setting changed -> relearn", p)
-    expect("EARLY WARNING" not in log, "no warning for a faster pump", p)
+    expect("EARLY WARNING: Your pump has run 17% faster" in log and "air in it or low coolant" in log, "faster -> early warning (air / low coolant?)", p)
+    expect("Learning the new normal" not in log, "not relearned silently", p)
     with open(os.path.join(r.root, "health-samples.jsonl"), encoding="utf-8") as f:
-        expect(f.read().strip() == "", "old normal forgotten", p)
+        expect(f.read().strip() != "", "the learned normal is kept (Relearn in the tray resets it)", p)
     return p
 
 

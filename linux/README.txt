@@ -313,8 +313,9 @@ EARLY WARNING: A PUMP SLOWING DOWN  (EXPERIMENTAL)
       desktop notification (it stays in the notification history), an
       "EARLY WARNING" log line, and an email if email alerts are on.
       Never a power-off, never in the panel.
-    * Faster than normal (a new pump curve) is relearned by itself. Made
-      it SLOWER on purpose? Tray menu > Relearn normal pump speed.
+    * Running FASTER than normal warns too (air in the loop or low
+      coolant?). Changed the pump speed on purpose? Tray menu >
+      Relearn normal pump speed.
   Samples: /var/lib/loopmedic/health-samples.jsonl (60 days kept).
 
 

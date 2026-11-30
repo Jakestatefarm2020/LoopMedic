@@ -977,7 +977,7 @@ namespace LoopMedic
             // judge only on a full recent window after learning (first verdict: learnDays + recentDays)
             DateTime cut = wall.AddDays(-recentDays);
             if (cut < normalUntil) return;
-            string worstBand = null; double worst = 0, wBase = 0, wRecent = 0, fastest = 0;
+            string worstBand = null, fastBand = null; double worst = 0, wBase = 0, wRecent = 0, fastest = 0, fBase = 0, fRecent = 0;
             foreach (var kv in normal)
             {
                 string band = kv.Key;
@@ -985,29 +985,37 @@ namespace LoopMedic
                 if (recent.Count < 18) continue;   // ~6 h of recent running
                 double bse = kv.Value, r = Median(recent), drop = 1 - r / bse;
                 if (drop > worst) { worst = drop; worstBand = band; wBase = bse; wRecent = r; }
-                if (-drop > fastest) fastest = -drop;
+                if (-drop > fastest) { fastest = -drop; fastBand = band; fBase = bse; fRecent = r; }
             }
-            if (fastest >= warnFraction && worst < warnFraction)
+            // Slower = wear. Faster (with nothing slower) used to be taken as a changed speed setting and relearned
+            // silently - but a pump running dry or with air in it often spins FASTER. So it warns too; Relearn (tray)
+            // is the way to say "I changed it on purpose".
+            bool slowWarn = worstBand != null && worst >= warnFraction;
+            bool fastWarn = !slowWarn && fastBand != null && fastest >= warnFraction;
+            if (slowWarn || fastWarn)
             {
-                Relearn(wall, Cap(what) + " runs " + Pct(fastest) + " faster than its learned normal - its speed setting was probably changed. Learning the new normal (about " + F(learnDays) + " days).");
-                return;
-            }
-            if (worstBand != null && worst >= warnFraction)
-            {
+                double size = slowWarn ? worst : fastest;
                 bool first = !WarnedAt.HasValue;
-                if (first || (wall - WarnedAt.Value).TotalDays >= 7 || worst >= WarnedDrop + 0.05)
+                if (first || (wall - WarnedAt.Value).TotalDays >= 7 || size >= WarnedDrop + 0.05)
                 {
-                    WarnedAt = wall; WarnedDrop = worst;
-                    WarningText = "Your " + what + " has run " + Pct(worst) + " slower than its normal over the last " + F(recentDays) + " days (" +
-                        wRecent.ToString("N0", CultureInfo.InvariantCulture) + " rpm vs " + wBase.ToString("N0", CultureInfo.InvariantCulture) + " rpm" +
-                        (worstBand == "all" ? "" : " at " + worstBand + " CPU load") + "). " + Cap(what) + "s often slow down as they wear out - check it soon. " +
-                        "LoopMedic is still protecting this PC. If you lowered the " + what + " speed on purpose, right-click the tray icon > Relearn normal " + what + " speed.";
+                    WarnedAt = wall; WarnedDrop = size;
+                    if (slowWarn)
+                        WarningText = "Your " + what + " has run " + Pct(worst) + " slower than its normal over the last " + F(recentDays) + " days (" +
+                            wRecent.ToString("N0", CultureInfo.InvariantCulture) + " rpm vs " + wBase.ToString("N0", CultureInfo.InvariantCulture) + " rpm" +
+                            (worstBand == "all" ? "" : " at " + worstBand + " CPU load") + "). " + Cap(what) + "s often slow down as they wear out - check it soon. " +
+                            "LoopMedic is still protecting this PC. If you lowered the " + what + " speed on purpose, right-click the tray icon > Relearn normal " + what + " speed.";
+                    else
+                        WarningText = "Your " + what + " has run " + Pct(fastest) + " faster than its normal over the last " + F(recentDays) + " days (" +
+                            fRecent.ToString("N0", CultureInfo.InvariantCulture) + " rpm vs " + fBase.ToString("N0", CultureInfo.InvariantCulture) + " rpm" +
+                            (fastBand == "all" ? "" : " at " + fastBand + " CPU load") + "). " +
+                            (what == "pump" ? "A pump with air in it or low coolant often spins faster - check the loop. " : "") +
+                            "LoopMedic is still protecting this PC. If you raised the " + what + " speed on purpose, right-click the tray icon > Relearn normal " + what + " speed.";
                     Log.Write("EARLY WARNING: " + WarningText);
                     SaveState();
                     if (notify != null) notify("warn", WarningText);
                 }
             }
-            else if (WarnedAt.HasValue && worst < warnFraction / 2)
+            else if (WarnedAt.HasValue && worst < warnFraction / 2 && fastest < warnFraction / 2)
             {
                 Log.Write("Early warning cleared: the " + what + " is back to its normal speed.");
                 WarnedAt = null; WarnedDrop = 0; WarningText = null;
