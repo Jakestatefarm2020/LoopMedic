@@ -48,6 +48,11 @@ LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers 
   permissions are also narrower: users can create and change files in it, but not delete, rename or
   re-attribute the folder itself (updates fix this on existing installs).
 
+- Fixed: a hand-edited CPU limit can no longer switch the CPU trip off or cause a power-off loop. The
+  watchdog keeps CpuMaxTempC between 60 C and the CPU's own max temperature (TjMax from cpu-limits.json;
+  105 C for a CPU that isn't listed), and logs when it changes a value. Above TjMax the CPU throttles before
+  it gets there, so the trip could never fire; a very low value powered off an idle PC at every boot.
+
 ## 2.4.0 — 2026-11-29
 
 - **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and

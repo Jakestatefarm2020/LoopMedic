@@ -1730,6 +1730,7 @@ namespace LoopMedic
             double pumpFailCool = Cfg("PumpFailSecondsCool", 60);   // pump stopped but CPU cool: allow this long (firmware flash, calibration)
             double coolCpuTempC = Cfg("CoolCpuTempC", 60);
             double cpuMaxTempC = Cfg("CpuMaxTempC", 0);
+            const double CpuMinTripC = 60, CpuMaxUnknownC = 105;
             double cpuHotSeconds = Cfg("CpuHotSeconds", 30);
             double pollSeconds = Math.Max(1, Cfg("PollSeconds", 2));
             double graceSeconds = Cfg("StartupGraceSeconds", 20);
@@ -1802,6 +1803,23 @@ namespace LoopMedic
                 if (known != null && known.HotSeconds.HasValue) cpuHotSeconds = known.HotSeconds.Value;
                 limitSource = known != null ? known.Family + " table" : "fallback";
                 Log.Write("CpuMaxTempC was off or out of range - the temperature trip can't be turned off; using " + F(cpuMaxTempC) + " C (" + limitSource + ").");
+            }
+            else
+            {
+                // A hand-edited limit stays between 60 C and this CPU's own max (TjMax; 105 C if the CPU isn't in
+                // the table). Above TjMax the CPU throttles before it gets there, so the trip would never fire;
+                // below 60 an idle CPU would trip it at every boot (a power-off loop).
+                double hi = known != null ? known.TjMax : CpuMaxUnknownC;
+                if (cpuMaxTempC > hi)
+                {
+                    Log.Write("CpuMaxTempC " + F(cpuMaxTempC) + " C is above this CPU's max (" + F(hi) + " C" + (known != null ? ", " + known.Family : ", unknown CPU") + ") - it would never be reached; using " + F(hi) + " C.");
+                    cpuMaxTempC = hi;
+                }
+                else if (cpuMaxTempC < CpuMinTripC)
+                {
+                    Log.Write("CpuMaxTempC " + F(cpuMaxTempC) + " C is below " + F(CpuMinTripC) + " C - that would power off an idle PC; using " + F(CpuMinTripC) + " C.");
+                    cpuMaxTempC = CpuMinTripC;
+                }
             }
             // Timing limits: the ranges setup accepts, enforced here too, so a hand edit (CpuHotSeconds: 999999)
             // can't quietly switch a trip off. Only the slow end is limited - a quicker trip is never changed.

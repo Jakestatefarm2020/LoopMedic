@@ -104,6 +104,9 @@ The worker reads only **dates** from `control\` files and ignores everything els
    `PumpFailSecondsCool` ≤ 600, `CpuHotSeconds` ≤ 300, `CoolCpuTempC` ≤ 90 (and 5 °C under the CPU limit),
    `PumpStoppedRpm` 0–1000, `PollSeconds` ≤ 10, `StartupGraceSeconds` ≤ 120, `ShutdownDelaySeconds` ≤ 120,
    `HotShutdownDelaySeconds` ≤ 60, `RearmSeconds` ≤ 3600. A value outside is logged and replaced.
+   **CPU limit:** `CpuMaxTempC` 0 (or over 110) means the table's value; otherwise it is kept between 60 °C
+   (lower would power off an idle PC at every boot) and the CPU's TjMax from `cpu-limits.json` (105 °C if the
+   CPU isn't listed; above TjMax the CPU throttles first, so the trip would never fire).
 
 All durations use a monotonic clock (Stopwatch), so a clock change can't delay a trip. A pause request is
 turned into a monotonic deadline when the file is first seen. The deadline is capped at 30 min from the file's

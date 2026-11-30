@@ -147,6 +147,11 @@ foreach ($set in @(@{ c = $checks; req = $true }, @{ c = $optional; req = $false
     }
 }
 if ($null -ne $cfg.PumpStoppedRpm -and [double]$cfg.PumpStoppedRpm -ge [double]$cfg.PumpMinRpm) { throw 'config.json: PumpStoppedRpm must be below PumpMinRpm.' }
+# Not an error (an update must still go through), but say it: the watchdog keeps the limit between 60 C and the
+# CPU's own max, so a hand edit can't switch the CPU trip off or cause a power-off loop.
+$cpuLimit = [double]$cfg.CpuMaxTempC
+if ($cpuLimit -gt 0 -and $cpuLimit -lt 60) { Write-Host "Note: CpuMaxTempC = $cpuLimit C is too low - LoopMedic will use 60 C." }
+elseif ($cpuLimit -gt 105) { Write-Host "Note: CpuMaxTempC = $cpuLimit C is above what most CPUs reach - LoopMedic will use the CPU's own max instead." }
 
 # ---- program files go in an admin-only folder: a SYSTEM task must not run files normal users can edit ----
 Initialize-InstallFolder

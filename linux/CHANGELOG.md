@@ -30,6 +30,11 @@ LoopMedic for Linux. The Windows version (../windows) keeps the same version num
   back - the pump was treated as "never spun since boot" (only the CPU trip and the stricter never-spun rule
   were left). Kept in pump-seen.json, for this boot and this pump sensor only.
 
+- Fixed: a hand-edited CPU limit can no longer switch the CPU trip off or cause a power-off loop. The
+  watchdog keeps CpuMaxTempC between 60 C and the CPU's own max temperature (TjMax from cpu-limits.json;
+  105 C for a CPU that isn't listed), and logs when it changes a value. Above TjMax the CPU throttles before
+  it gets there, so the trip could never fire; a very low value powered off an idle PC at every boot.
+
 ## 2.4.0 — 2026-11-29
 
 - **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and

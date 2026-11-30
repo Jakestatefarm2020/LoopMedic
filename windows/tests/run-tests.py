@@ -328,6 +328,32 @@ def t_limit_zero_uses_table():
     return p
 
 
+def t_cpu_limit_above_tjmax():
+    r = Rig("cpu_above_tj", CpuMaxTempC=104).start(duration=10)   # 5800X3D: TjMax 90
+    time.sleep(8); st = r.status()
+    r.wait(); p = []
+    expect(st.get("cpuMaxTemp") == 90, f"104 C -> the CPU's max, 90 C (got {st.get('cpuMaxTemp')})", p)
+    expect("above this CPU's max" in r.log(), "logged", p)
+    return p
+
+
+def t_cpu_limit_too_low():
+    r = Rig("cpu_too_low", temp=50, CpuMaxTempC=1).start(duration=16)
+    time.sleep(8); st = r.status()
+    r.wait(); log = r.log(); p = []
+    expect(st.get("cpuMaxTemp") == 60, f"1 C -> 60 C (got {st.get('cpuMaxTemp')})", p)
+    expect("DRY RUN - trip" not in log, "no power-off at 50 C (no power-off loop)", p)
+    return p
+
+
+def t_cpu_limit_unknown_cpu_capped():
+    r = Rig("cpu_unknown_cap", cpu_name="Mystery CPU 3000", CpuName="", CpuMaxTempC=109).start(duration=10)
+    time.sleep(8); st = r.status()
+    r.wait(); p = []
+    expect(st.get("cpuMaxTemp") == 105, f"unknown CPU, 109 C -> 105 C (got {st.get('cpuMaxTemp')})", p)
+    return p
+
+
 def t_unknown_cpu_fallback():
     r = Rig("unknown_cpu", cpu_name="Mystery CPU 3000", CpuName="", CpuMaxTempC=0).start(duration=10)
     time.sleep(8); st = r.status()

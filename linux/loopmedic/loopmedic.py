@@ -288,6 +288,17 @@ def cpu_limit_for(name, table):
     return None
 
 
+def cpu_tjmax_for(name, table):
+    """The CPU's max operating temperature from the table, or None if it isn't in it."""
+    for rx, e in table:
+        if name and rx.search(name):
+            return float(e.get("tjmax", 95))
+    return None
+
+
+CPU_MIN_TRIP_C, CPU_MAX_UNKNOWN_C = 60.0, 105.0
+
+
 def sd_notify(msg):
     """Tell systemd we're alive (Type=notify + WatchdogSec). No-op outside systemd."""
     addr = os.environ.get("NOTIFY_SOCKET")
@@ -1695,6 +1706,20 @@ def main(argv=None):
             cpu_hot_s = float(known[1])
         log(f"CpuMaxTempC was off or out of range - the temperature trip can't be turned off; using {cpu_max:g} C "
             f"({known[2] + ' table' if known else 'fallback'}).")
+    else:
+        # A hand-edited limit stays between 60 C and this CPU's own max (TjMax; 105 C if the CPU isn't in the
+        # table). Above TjMax the CPU throttles before it gets there, so the trip would never fire; below 60 an
+        # idle CPU would trip it at every boot (a power-off loop).
+        tj = cpu_tjmax_for(cpu_now, limits)
+        hi = tj if tj is not None else CPU_MAX_UNKNOWN_C
+        if cpu_max > hi:
+            log(f"CpuMaxTempC {cpu_max:g} C is above this CPU's max ({hi:g} C, {known[2] if known else 'unknown CPU'}) "
+                f"- it would never be reached; using {hi:g} C.")
+            cpu_max = hi
+        elif cpu_max < CPU_MIN_TRIP_C:
+            log(f"CpuMaxTempC {cpu_max:g} C is below {CPU_MIN_TRIP_C:g} C - that would power off an idle PC; "
+                f"using {CPU_MIN_TRIP_C:g} C.")
+            cpu_max = CPU_MIN_TRIP_C
     # Timing limits: the ranges setup accepts, enforced here too, so a hand edit (CpuHotSeconds: 999999)
     # can't quietly switch a trip off. Only the slow end is limited - a quicker trip is never changed.
     def limit(name, value, hi, lo=None):
