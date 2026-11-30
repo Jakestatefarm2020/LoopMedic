@@ -52,6 +52,20 @@ function Initialize-InstallFolder {
     if ($LASTEXITCODE -ne 0) { throw "Couldn't lock down $Dest (icacls exit $LASTEXITCODE)." }
 }
 
+# Deletes a LoopMedic folder without ever walking into a link: links (junctions, symlinks) inside it are removed
+# as links first, and if the folder itself is a link only the link goes. Whatever a link points at is untouched,
+# whatever the PowerShell version does with links in a recursive delete.
+function Remove-FolderSafely([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $top = Get-Item -LiteralPath $Path -Force
+    if ($top.Attributes -band [IO.FileAttributes]::ReparsePoint) { [IO.Directory]::Delete($Path, $false); return }
+    Get-ChildItem -LiteralPath $Path -Recurse -Force -Attributes ReparsePoint -ErrorAction SilentlyContinue |
+        Sort-Object { $_.FullName.Length } -Descending | ForEach-Object {
+            if ($_.PSIsContainer) { [IO.Directory]::Delete($_.FullName, $false) } else { [IO.File]::Delete($_.FullName) }
+        }
+    Remove-Item -LiteralPath $Path -Recurse -Force
+}
+
 function Stop-LoopMedic {
     # The task, then anything still running from the install folder - matched by exact path, nothing else.
     if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
@@ -91,7 +105,7 @@ function Remove-PumpGuard {
                 if ((Test-Path "$old\$f") -and -not (Test-Path "$Dest\$f")) { Copy-Item "$old\$f" $Dest }
             }
         }
-        Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue
+        try { Remove-FolderSafely $old } catch { }
     }
     try { if ([Diagnostics.EventLog]::SourceExists('PumpGuard')) { Remove-EventLog -Source 'PumpGuard' } } catch { }
     Write-Host 'Removed the old PumpGuard install (LoopMedic replaces it; its log is kept as pumpguard-before-rename.log).'
@@ -102,7 +116,7 @@ Remove-PumpGuard
 
 if ($Uninstall) {
     Remove-ItemProperty -Path $RunKey -Name 'LoopMedicTray' -ErrorAction SilentlyContinue
-    if (Test-Path $Dest) { Remove-Item $Dest -Recurse -Force }
+    Remove-FolderSafely $Dest
     try { if ([Diagnostics.EventLog]::SourceExists('LoopMedic')) { Remove-EventLog -Source 'LoopMedic' } } catch { }
     Write-Host 'LoopMedic uninstalled.'
     return

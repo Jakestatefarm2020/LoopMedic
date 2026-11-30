@@ -38,6 +38,10 @@ LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers 
   fresh one is made. The folder is also locked down before any file is copied in, and setup / the updater
   don't take settings from a folder they can't trust.
 
+- Hardening: uninstall removes links (junctions, symlinks) inside the install folder as links before deleting
+  it, and if the folder itself is a link only the link is removed - so it can never delete what a link points
+  at, whatever PowerShell version runs it. (Not a known bug: Windows PowerShell 5.1 already doesn't follow them.)
+
 ## 2.4.0 — 2026-11-29
 
 - **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and
