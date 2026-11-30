@@ -9,6 +9,11 @@ LoopMedic for Linux. The Windows version (../windows) keeps the same version num
   a cancel file dated ahead of the clock (for example Cancel pressed while the clock was wrong, then the
   clock was corrected) could cancel the next real power-off.
 
+- Fixed: a test from the tray no longer switches off real protection. The pump, CPU and never-spun checks
+  keep running during a test; if one trips, the real power-off takes over and the test ends (its pop-up
+  can't cancel the real trip). One test every 5 minutes at most - the tray says when the next one is
+  available. Before, asking for a test over and over kept every real check off, showing only "TEST".
+
 ## 2.4.0 — 2026-11-29
 
 - **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and

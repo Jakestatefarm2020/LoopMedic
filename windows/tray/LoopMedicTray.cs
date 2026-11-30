@@ -89,6 +89,7 @@ namespace LoopMedicTray
         public string CpuName = "";
         public DateTime? PausedUntil, TripDeadline;
         public string TripKind, TripReason, TripId, Version = "";
+        public double? TestAvailableIn;
         public List<FanInfo> Fans = new List<FanInfo>();
         public List<string> Degraded = new List<string>();
 
@@ -131,7 +132,7 @@ namespace LoopMedicTray
                 st.DayMaxTemp = Num(d, "dayMaxTemp"); st.DayMinPump = Num(d, "dayMinPump");
                 st.CpuName = Str(d, "cpuName") ?? "";
                 st.PausedUntil = Date(d, "pausedUntil"); st.TripDeadline = Date(d, "tripDeadline");
-                st.TripKind = Str(d, "tripKind"); st.TripReason = Str(d, "tripReason"); st.TripId = Str(d, "tripId");
+                st.TripKind = Str(d, "tripKind"); st.TripReason = Str(d, "tripReason"); st.TripId = Str(d, "tripId"); st.TestAvailableIn = Num(d, "testAvailableIn");
                 st.Version = Str(d, "version") ?? "";
                 st.PumpStoppedRpm = Num(d, "pumpStoppedRpm");
                 object sub;
@@ -439,7 +440,8 @@ namespace LoopMedicTray
                 WriteControl("tray.json", "at", DateTime.Now, false);
             }
 
-            bool tripping = (Current.State == "TRIPPED" || Current.State == "TEST") && Current.TripDeadline.HasValue;
+            // A trip or test is running whenever status.json describes one (a test can show as WATCHING or PAUSED).
+            bool tripping = Current.State != "OFFLINE" && Current.TripKind != null && Current.TripDeadline.HasValue;
             string tripKey = tripping ? (Current.TripId ?? Current.TripDeadline.Value.ToString("o")) : null;
             // A different trip than the open pop-up was made for (say a real trip right after a test): close it,
             // so its buttons can never act on the new trip. The next tick opens the right pop-up.
@@ -726,6 +728,9 @@ namespace LoopMedicTray
         }
         public void RunTest()
         {
+            double wait = Current.TestAvailableIn ?? 0;
+            if (Current.State == "TRIPPED") { Balloon("A real power-off countdown is running - no test now."); return; }
+            if (wait > 0) { Balloon("Test available in " + Math.Max(1, (int)Math.Ceiling(wait / 60)) + " min (one test every 5 minutes)."); return; }
             if (WriteControl("test.json", "requested", DateTime.Now, true)) Balloon("Test requested - the trip pop-up should appear within a few seconds. Nothing will shut down.");
         }
         public void OpenLog() { try { Process.Start("notepad.exe", "\"" + logPath + "\""); } catch { } }

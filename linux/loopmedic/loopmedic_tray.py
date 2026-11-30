@@ -21,6 +21,7 @@ import glob
 import grp
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -253,6 +254,7 @@ class Status:
         self.day_max_temp = self.day_min_pump = None
         self.paused_until = self.trip_deadline = None
         self.trip_kind = self.trip_reason = self.trip_id = None
+        self.test_available_in = 0
         self.cpu_name = ""
         self.mail_on = self.early_on = False
         self.health_id = self.health_text = None   # early warning: a notification only, never drawn in the panel
@@ -304,6 +306,7 @@ class Status:
         st.trip_deadline = parse_when(d.get("tripDeadline"))
         st.trip_kind, st.trip_reason = d.get("tripKind"), d.get("tripReason")
         st.trip_id = d.get("tripId") if isinstance(d.get("tripId"), str) else None
+        st.test_available_in = num("testAvailableIn") or 0
         st.cpu_name = str(d.get("cpuName") or "")
         st.mail_on = d.get("mail") is True
         st.early_on = d.get("earlyWarning") is True
@@ -1509,7 +1512,8 @@ class TrayApp:
                 self.push(self.gpu_hist, self.gpu.last["core"])
             self.gpu.read_soon()
 
-        tripping = st.state in ("TRIPPED", "TEST") and st.trip_deadline is not None
+        # a trip or test is running whenever status.json describes one (a test can show as WATCHING or PAUSED)
+        tripping = st.state != "OFFLINE" and st.trip_kind is not None and st.trip_deadline is not None
         trip_key = (st.trip_id or st.trip_deadline) if tripping else None
         if tripping and trip_key != self.popup_deadline:   # a new trip (say a real one right after a test): new pop-up
             self.popup_deadline = trip_key
@@ -1778,6 +1782,13 @@ class TrayApp:
             self.balloon("Protection paused for 30 minutes. It resumes on its own.")
 
     def run_test(self):
+        st = self.current
+        if st.state == "TRIPPED":
+            self.balloon("A real power-off countdown is running - no test now.")
+            return
+        if (st.test_available_in or 0) > 0:
+            self.balloon(f"Test available in {max(1, math.ceil(st.test_available_in / 60))} min (one test every 5 minutes).")
+            return
         if self.write_control("test.json", "requested", datetime.now(), True):
             self.balloon("Test requested - the trip pop-up should appear within a few seconds. Nothing will power off.")
 

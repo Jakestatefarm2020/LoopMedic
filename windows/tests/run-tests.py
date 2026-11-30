@@ -359,6 +359,55 @@ def t_no_power_permission():
     return p
 
 
+def t_test_then_real_pump_trip():
+    # A real failure during a test: the real checks keep running, the real trip takes over, and the
+    # still-open test pop-up's Cancel (it names the test) can't cancel the real trip.
+    r = Rig("test_real_pump", temp=70).start(duration=56)
+    time.sleep(6); r.control("test.json", "requested", datetime.now())
+    time.sleep(3); st0 = r.status()
+    r.push(pump=0)
+    time.sleep(16); st1 = r.status()
+    r.control("cancel.json", "at", datetime.now(), tripId=st0.get("tripId"))   # the test pop-up's Cancel
+    time.sleep(4); st2 = r.status()
+    r.wait(); log = r.log(); p = []
+    expect(st0["state"] == "TEST" and st0.get("tripKind") == "test", f"test running: {st0['state']}/{st0.get('tripKind')}", p)
+    expect(st1["state"] == "TRIPPED" and st1.get("tripKind") == "pump", f"real pump trip during the test: {st1['state']}/{st1.get('tripKind')}", p)
+    expect("Test ended: a real trip takes over" in log, "test ended by the real trip", p)
+    expect(st2["state"] == "TRIPPED", f"test's Cancel left the real trip alone: {st2['state']}", p)
+    expect("CANCELLED" not in log, "nothing cancelled", p)
+    expect("WOULD POWER OFF NOW" in log, "real trip reached power-off", p)
+    return p
+
+
+def t_test_then_real_cpu_trip():
+    r = Rig("test_real_cpu", temp=50, CpuHotSeconds=10).start(duration=30)
+    time.sleep(6); r.control("test.json", "requested", datetime.now())
+    time.sleep(2); r.push(temp=92)
+    time.sleep(16); st = r.status()
+    r.wait(); log = r.log(); p = []
+    expect(st["state"] == "TRIPPED" and st.get("tripKind") == "cpu", f"CPU trip while a test was running: {st['state']}/{st.get('tripKind')}", p)
+    expect("Test ended: a real trip takes over" in log, "test ended by the real trip", p)
+    return p
+
+
+def t_test_spam_one_test_only():
+    # Any local user can write test.json. Rewriting it every 5 s must give one test, not endless blindness.
+    r = Rig("test_spam", temp=50, CpuHotSeconds=10).start(duration=64)
+    time.sleep(6)
+    for i in range(11):
+        r.control("test.json", "requested", datetime.now())
+        if i == 2:
+            r.push(temp=92)
+        time.sleep(5)
+    st = r.status()
+    r.wait(); log = r.log(); p = []
+    expect(log.count("TEST - trip:") == 1, f"one test only (got {log.count('TEST - trip:')})", p)
+    expect("Test request ignored" in log, "later requests logged and ignored", p)
+    expect("TRIPPED: CPU" in log or "DRY RUN - trip: CPU" in log, "real CPU trip still fired", p)
+    expect(st.get("testAvailableIn", 0) > 0, f"status says when the next test is allowed ({st.get('testAvailableIn')})", p)
+    return p
+
+
 def t_bad_temp_reading():
     r = Rig("bad_temp", temp=3).start(duration=10)
     time.sleep(8); st = r.status()

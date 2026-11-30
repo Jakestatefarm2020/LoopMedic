@@ -70,6 +70,10 @@ The worker reads only **dates** from `control\` files and ignores everything els
    A cancel or "power off now" counts only if it names the running trip (`tripId` in status.json, a random ID
    per trip that the tray pop-up echoes back) and isn't dated more than 5 s ahead. The worker and the power-off
    helper both check this, so a stale or future-dated `cancel.json` can't cancel a later trip.
+   **Test** (tray > Run test): a dry-run countdown kept apart from real trips. Every real check keeps running
+   during it; a real trip ends the test (its dry-run helper is stopped) and takes over. One test per 5 minutes
+   (monotonic clock; `testAvailableIn` in status.json); requests in between are logged and ignored. The state
+   shows TEST only when nothing real is going on (TRIPPED, PAUSED and WATCHING come first).
 
 7. **Never spun since boot** (pump ≤ `PumpStoppedRpm` on every reading so far, so rule 2 is held - it could
    be a speed cable on the wrong header): DEGRADED warning (important email). It trips anyway if the CPU

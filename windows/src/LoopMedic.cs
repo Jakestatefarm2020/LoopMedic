@@ -1628,6 +1628,7 @@ namespace LoopMedic
         public int Delay;
         public double? HotSince;
         public bool HotFastSent;
+        public Process Helper;   // its power-off helper (a test's is a dry run, stopped if a real trip takes over)
     }
 
     static class Watchdog
@@ -1960,7 +1961,12 @@ namespace LoopMedic
             int jumpHour = -1, jumpCount = 0, stallHour = -1, stallCount = 0, glitches = 0;
             DateTime day = Clock.Now.Date;
             double? dayMaxTemp = null, dayMinPump = null;
-            Trip trip = null;
+            Trip trip = null;   // a REAL trip only. Every real check runs while it's null.
+            // A test from the tray lives apart from real trips, so the real checks keep running during it, and a
+            // real trip ends a running test. At most one test every 5 minutes (any local user can ask for one).
+            Trip test = null;
+            const double TestEverySeconds = 300;
+            double lastTestStartMono = double.NegativeInfinity;
             DateTime lastTestHandled = Clock.Now;
             bool wasPaused = false, stallSimDone = false;
             double pauseEndMono = 0; DateTime pauseFileWritten = DateTime.MinValue; DateTime? pauseUntilWall = null;
@@ -2096,32 +2102,39 @@ namespace LoopMedic
                 wasPaused = paused;
 
                 DateTime? testAt = Control.Read("test.json", "requested");
-                if (testAt.HasValue && testAt.Value > lastTestHandled && (wall - testAt.Value).TotalSeconds < 60 && trip == null)
+                if (testAt.HasValue && testAt.Value > lastTestHandled && (wall - testAt.Value).TotalSeconds < 60 && (testAt.Value - wall).TotalSeconds <= 5)
                 {
                     lastTestHandled = testAt.Value;
-                    trip = Protect("test", "TEST - simulated " + pw + " failure (nothing will power off)", delaySeconds, now, wall);
+                    if (trip != null) Log.Write("Test request ignored: a real power-off countdown is running.");
+                    else if (test != null) Log.Write("Test request ignored: a test is already running.");
+                    else if (now - lastTestStartMono < TestEverySeconds)
+                        Log.Write("Test request ignored: one test every 5 minutes (next one in " + Math.Ceiling(TestEverySeconds - (now - lastTestStartMono)) + " s).");
+                    else
+                    {
+                        lastTestStartMono = now;
+                        test = Protect("test", "TEST - simulated " + pw + " failure (nothing will power off)", delaySeconds, now, wall);
+                    }
                 }
+                if (test != null && Control.ForTrip("cancel.json", test.Id)) { Log.Write("Test closed from the tray pop-up."); test = null; }
+                if (test != null && now > test.DeadlineMono + 10) test = null;
 
                 if (trip != null && Control.ForTrip("cancel.json", trip.Id))
                 {
-                    if (trip.Kind != "test" && !o.DryRun) Run("shutdown.exe", "/a");   // also stop the backup shutdown
+                    if (!o.DryRun) Run("shutdown.exe", "/a");   // also stop the backup shutdown
                     Log.Write("Power-off CANCELLED from the tray pop-up (" + trip.Reason + "). Re-arming in " + F(rearmSeconds) + "s.");
-                    if (trip.Kind != "test")
-                    {
-                        Events.Info(Events.Cancelled, "Power-off cancelled by the user (" + trip.Reason + ").");
-                        Mail.Send("Power-off cancelled", "Someone at the PC cancelled the power-off (" + trip.Reason + "). LoopMedic re-arms shortly.", true);
-                    }
+                    Events.Info(Events.Cancelled, "Power-off cancelled by the user (" + trip.Reason + ").");
+                    Mail.Send("Power-off cancelled", "Someone at the PC cancelled the power-off (" + trip.Reason + "). LoopMedic re-arms shortly.", true);
                     trip = null;
                     cooldownUntil = now + rearmSeconds;
                 }
                 if (trip != null && now > trip.DeadlineMono + 10)
                 {
-                    if (trip.Kind != "test" && !o.DryRun) Log.Write("Still running after the deadline (cancelled with shutdown /a?). Re-arming.");
+                    if (!o.DryRun) Log.Write("Still running after the deadline (cancelled with shutdown /a?). Re-arming.");
                     trip = null;
                 }
 
                 // ---- hotter, faster: a countdown that's already running gets cut short if the CPU is hot ----
-                if (trip != null && trip.Kind != "test" && !trip.HotFastSent && temp.HasValue && tempCheckOn)
+                if (trip != null && !trip.HotFastSent && temp.HasValue && tempCheckOn)
                 {
                     bool hotNow = trip.Kind == "pump" ? temp.Value >= cpuMaxTempC : temp.Value >= cpuMaxTempC + 5;
                     if (hotNow)
@@ -2354,13 +2367,26 @@ namespace LoopMedic
                     if (!recorderErr) { recorderErr = true; Log.Write("Power-off log / checkup error (protection not affected): " + e.Message); }
                 }
 
+                // A real trip ends a running test: stop the test's dry-run helper so the real one takes over.
+                if (trip != null && test != null)
+                {
+                    Log.Write("Test ended: a real trip takes over.");
+                    try { if (test.Helper != null && !test.Helper.HasExited) test.Helper.Kill(); } catch { }
+                    test = null;
+                }
+
                 // ---- status for the tray app ----
+                // A test shows as TEST only when nothing real is going on: TRIPPED, PAUSED and WATCHING come first.
+                // The trip fields describe the real trip, else the test (the tray's pop-up follows them).
                 string state = "ARMED";
                 if (inGrace) state = "STARTING";
                 if (degraded.Count > 0) state = "DEGRADED";
+                if (test != null) state = "TEST";
                 if (pumpBadSince.HasValue || hotSince.HasValue) state = "WATCHING";
                 if (paused) state = "PAUSED";
-                if (trip != null) state = trip.Kind == "test" ? "TEST" : "TRIPPED";
+                if (trip != null) state = "TRIPPED";
+                Trip shown = trip ?? test;
+                double testIn = Math.Max(0, Math.Ceiling(TestEverySeconds - (now - lastTestStartMono)));
                 var fans = new List<object>();
                 foreach (var f in fanSensors)
                 {
@@ -2380,8 +2406,9 @@ namespace LoopMedic
                     { "pumpMinRpm", pumpMinRpm }, { "pumpStoppedRpm", pumpStoppedRpm }, { "cpuMaxTemp", tempCheckOn ? cpuMaxTempC : 0 },
                     { "dayMaxTemp", dayMaxTemp }, { "dayMinPump", dayMinPump },
                     { "pausedUntil", paused && pauseUntilWall.HasValue ? Json.Iso(pauseUntilWall.Value) : null },
-                    { "tripKind", trip != null ? trip.Kind : null }, { "tripReason", trip != null ? trip.Reason : null }, { "tripId", trip != null ? trip.Id : null },
-                    { "tripDeadline", trip != null ? Json.Iso(wall.AddSeconds(trip.DeadlineMono - now)) : null },
+                    { "tripKind", shown != null ? shown.Kind : null }, { "tripReason", shown != null ? shown.Reason : null }, { "tripId", shown != null ? shown.Id : null },
+                    { "tripDeadline", shown != null ? Json.Iso(wall.AddSeconds(shown.DeadlineMono - now)) : null },
+                    { "testAvailableIn", testIn },
                     { "lastPowerOff", lastOffStatus },
                     // power-off log: the tray shows it for a day after the shutdown ("View log")
                     { "lastShutdown", ShutdownForStatus(lastShutdown, wall) },
@@ -2487,7 +2514,7 @@ namespace LoopMedic
             }
 
             // The countdown + forced power-off run in their own process (keeps going even if this loop stalls).
-            StartHelper(kind, reason, delay, wall, dry, false, t.Id);
+            t.Helper = StartHelper(kind, reason, delay, wall, dry, false, t.Id);
             if (kind != "test")
             {
                 // all of this AFTER the power-off has started: the saves happen on the recorder's thread, the email

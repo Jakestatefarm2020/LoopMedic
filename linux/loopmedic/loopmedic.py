@@ -38,6 +38,7 @@ import glob
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import shutil
@@ -1855,7 +1856,12 @@ def main(argv=None):
     last_check = time.monotonic()
     day = datetime.now().date()
     day_max_temp = day_min_pump = None
-    trip = None                       # dict: kind, reason, started (wall), deadline_mono, hot_since, hot_sent
+    trip = None                       # a REAL trip only (dict: kind, reason, started, deadline_mono, ...); real checks run while None
+    # A test from the tray lives apart from real trips, so the real checks keep running during it, and a real
+    # trip ends a running test. At most one test every 5 minutes (any local user can ask for one).
+    test = None
+    TEST_EVERY_S = 300
+    last_test_start = float("-inf")
     last_test = datetime.now()
     was_paused = False
     pause_end_mono, pause_mtime, pause_until_wall = 0.0, None, None
@@ -1914,10 +1920,17 @@ def main(argv=None):
         return True, "power-off path works (root, systemd timer armed and removed)"
 
     def protect(kind, reason, delay):
-        nonlocal trip
-        trip = {"kind": kind, "reason": reason, "started": datetime.now(), "deadline_mono": time.monotonic() + delay,
-                "hot_since": None, "hot_sent": False, "now_sent": False,
-                "id": os.urandom(8).hex()}   # random per trip; cancel / power-off-now requests must name it
+        nonlocal trip, test
+        t = {"kind": kind, "reason": reason, "started": datetime.now(), "deadline_mono": time.monotonic() + delay,
+             "hot_since": None, "hot_sent": False, "now_sent": False,
+             "id": os.urandom(8).hex()}   # random per trip; cancel / power-off-now requests must name it
+        if kind == "test":
+            test = t
+        else:
+            if test:
+                log("Test ended: a real trip takes over.")   # power.arm() below stops the test's countdown
+                test = None
+            trip = t
         dry = a.dry_run or kind == "test"
         if kind == "test":
             log(f"TEST - trip: {reason} - would power off in {delay}s (power-off runs in dry-run mode)", 6)
@@ -2065,16 +2078,32 @@ def main(argv=None):
             was_paused = paused
 
             t = read_control_date(a.control_dir, "test.json", "requested")
-            if t and t > last_test and (now - t).total_seconds() < 60 and not trip:
+            if t and t > last_test and (now - t).total_seconds() < 60 and (t - now).total_seconds() <= 5:
                 last_test = t
-                protect("test", f"TEST - simulated {pw} failure (nothing will power off)", delay_s)
+                if trip:
+                    log("Test request ignored: a real power-off countdown is running.")
+                elif test:
+                    log("Test request ignored: a test is already running.")
+                elif mono - last_test_start < TEST_EVERY_S:
+                    log(f"Test request ignored: one test every 5 minutes (next one in {math.ceil(TEST_EVERY_S - (mono - last_test_start))} s).")
+                else:
+                    last_test_start = mono
+                    protect("test", f"TEST - simulated {pw} failure (nothing will power off)", delay_s)
+            if test and not trip and control_for_trip(a.control_dir, "cancel.json", test["id"]):
+                power.cancel()   # only the test's dry-run countdown is armed (a real trip would have ended the test)
+                log("Test closed from the tray pop-up.")
+                test = None
+            if test and not test["now_sent"] and control_for_trip(a.control_dir, "poweroff.json", test["id"]):
+                test["now_sent"] = True
+                log("Test pop-up: 'Shut down now' pressed - test only, nothing happens.")
+            if test and mono > test["deadline_mono"] + 15:
+                test = None
 
             if trip and control_for_trip(a.control_dir, "cancel.json", trip["id"]):
                 power.cancel()
-                log(f"Power-off CANCELLED from the tray pop-up ({trip['reason']}). Re-arming in {rearm_s:g}s.", 5 if trip["kind"] != "test" else None)
-                if trip["kind"] != "test":
-                    mail.send("Power-off cancelled", f"Someone at the PC cancelled the power-off ({trip['reason']}). LoopMedic re-arms shortly.", True)
-                if trip["kind"] != "test" and not a.dry_run:
+                log(f"Power-off CANCELLED from the tray pop-up ({trip['reason']}). Re-arming in {rearm_s:g}s.", 5)
+                mail.send("Power-off cancelled", f"Someone at the PC cancelled the power-off ({trip['reason']}). LoopMedic re-arms shortly.", True)
+                if not a.dry_run:
                     try:
                         os.remove(last_off_path)
                     except OSError:
@@ -2084,13 +2113,10 @@ def main(argv=None):
 
             if trip and not trip["now_sent"] and control_for_trip(a.control_dir, "poweroff.json", trip["id"]):
                 trip["now_sent"] = True
-                if trip["kind"] == "test":
-                    log("Test pop-up: 'Shut down now' pressed - test only, nothing happens.")
-                else:
-                    power.now('"Shut down now" pressed')
+                power.now('"Shut down now" pressed')
 
             # --- hotter, faster: a countdown that's already running is cut short if the CPU is hot
-            if trip and trip["kind"] != "test" and not trip["hot_sent"] and temp is not None and temp_check:
+            if trip and not trip["hot_sent"] and temp is not None and temp_check:
                 hot_now = temp >= cpu_max if trip["kind"] == "pump" else temp >= cpu_max + 5
                 if hot_now:
                     if trip["hot_since"] is None:
@@ -2103,7 +2129,7 @@ def main(argv=None):
                     trip["hot_since"] = None
 
             if trip and mono > trip["deadline_mono"] + 15:
-                if trip["kind"] != "test" and not a.dry_run:
+                if not a.dry_run:
                     log("Still running after the deadline (timer stopped by hand?). Re-arming.", 4)
                     try:
                         os.remove(last_off_path)
@@ -2284,17 +2310,22 @@ def main(argv=None):
                     log(f"Power-off log / checkup error (protection not affected): {e!r}", 4)
 
             # --- status for the tray app
+            # A test shows as TEST only when nothing real is going on: TRIPPED, PAUSED and WATCHING come first.
+            # The trip fields describe the real trip, else the test (the tray's pop-up follows them).
             state = "ARMED"
             if in_grace:
                 state = "STARTING"
             if degraded:
                 state = "DEGRADED"
+            if test:
+                state = "TEST"
             if pump_bad_since is not None or hot_since is not None:
                 state = "WATCHING"
             if paused:
                 state = "PAUSED"
             if trip:
-                state = "TEST" if trip["kind"] == "test" else "TRIPPED"
+                state = "TRIPPED"
+            shown = trip or test
             lo = None
             if last_off and parse_when(last_off.get("at")) and (now - parse_when(last_off.get("at"))).total_seconds() < 24 * 3600:   # tray shows it for a day
                 lo = {"at": last_off.get("at"), "reason": last_off.get("reason")}
@@ -2314,10 +2345,11 @@ def main(argv=None):
                 "dayMaxTemp": day_max_temp,
                 "dayMinPump": day_min_pump,
                 "pausedUntil": to_iso(pause_until_wall) if paused and pause_until_wall else None,
-                "tripKind": trip["kind"] if trip else None,
-                "tripReason": trip["reason"] if trip else None,
-                "tripId": trip["id"] if trip else None,
-                "tripDeadline": to_iso(now + timedelta(seconds=trip["deadline_mono"] - mono)) if trip else None,
+                "tripKind": shown["kind"] if shown else None,
+                "tripReason": shown["reason"] if shown else None,
+                "tripId": shown["id"] if shown else None,
+                "tripDeadline": to_iso(now + timedelta(seconds=shown["deadline_mono"] - mono)) if shown else None,
+                "testAvailableIn": max(0, math.ceil(TEST_EVERY_S - (mono - last_test_start))) if last_test_start != float("-inf") else 0,
                 "lastPowerOff": lo,
                 "selfTest": {"at": selftest.get("at"), "ok": bool(selftest.get("ok"))} if selftest else None,
                 "mail": mail.on,
