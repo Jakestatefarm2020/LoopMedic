@@ -46,6 +46,7 @@ namespace LoopMedic
         public string Root;
         public bool DryRun, Once, NoEventLog, SelfTestRun, RootGiven, AllowDowngrade, ApplyDryRun;
         public string Package, Signature, TestKey;   // --apply-update
+        public int NpClearSeconds = 120;   // healthy this long before "Protecting again" (tests make it short)
         public int Duration, SimulateStall, SimulateSleep, SimulateSleepAt = 10, SimulateHealthy, Delay = 30, CrashAfter, HangAfter, Parent;
         public double SimulatePump = -1, SelfTestIntervalHours = 24 * 30, SelfTestMinUptime = 600, CheckupMinDays = Checkup.MinDays;
         public string FakeSensors, TripStarted, TripId, Reason = "", Kind = "pump";
@@ -85,6 +86,7 @@ namespace LoopMedic
                     case "--simulate-healthy": o.SimulateHealthy = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--simulate-pump": o.SimulatePump = ParseDouble(next(), -1); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--crash-after": o.CrashAfter = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
+                    case "--np-clear-seconds": o.NpClearSeconds = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--hang-after": o.HangAfter = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--fake-sensors": o.FakeSensors = next(); o.PassThrough.Add(k); o.PassThrough.Add(o.FakeSensors); pass = false; break;
                     case "--selftest-interval-hours": o.SelfTestIntervalHours = ParseDouble(next(), o.SelfTestIntervalHours); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
@@ -448,6 +450,7 @@ namespace LoopMedic
         {
             var d = Json.ReadFile(path, 1024 * 1024);
             if (d == null) return;   // mid-write: keep the last values
+            if (!first && Json.Bool(d, "updateThrows")) throw new IOException("simulated sensor failure");
             Clock.OffsetSeconds = Json.Num(d, "clockOffsetSeconds") ?? 0;
             PrivilegeFail = Json.Bool(d, "privilegeFail");
             double delay = Json.Num(d, "updateDelaySeconds") ?? 0;
@@ -524,6 +527,7 @@ namespace LoopMedic
                     HardwareType = s.Hardware.HardwareType.ToString(), HardwareName = s.Hardware.Name,
                     Read = delegate
                     {
+                        if (failed.Contains(sensor.Hardware)) return null;   // its update failed: unknown, not the old value
                         float? v = sensor.Value;
                         if (!v.HasValue || float.IsNaN(v.Value)) return null;
                         return Math.Round((double)v.Value, 1);
@@ -532,12 +536,28 @@ namespace LoopMedic
             }
         }
         public List<SensorInfo> Sensors { get { return sensors; } }
+        // Each device on its own: one flaky device (it throws) can't stop the others being read. Its sensors read
+        // "unknown" until it updates again, so the usual not-responding rules apply - never a frozen old value.
+        readonly HashSet<LibreHardwareMonitor.Hardware.IHardware> failed = new HashSet<LibreHardwareMonitor.Hardware.IHardware>();
+        public string Problem { get; private set; }
         public void Update()
         {
+            failed.Clear();
+            Problem = null;
             foreach (var hw in computer.Hardware)
             {
-                hw.Update();
-                foreach (var sub in hw.SubHardware) sub.Update();
+                One(hw);
+                foreach (var sub in hw.SubHardware) One(sub);
+            }
+        }
+        void One(LibreHardwareMonitor.Hardware.IHardware hw)
+        {
+            try { hw.Update(); }
+            catch (Exception e)
+            {
+                failed.Add(hw);
+                foreach (var sub in hw.SubHardware) failed.Add(sub);
+                if (Problem == null) Problem = hw.Name + ": " + e.Message;
             }
         }
         public void Close() { try { computer.Close(); } catch { } }
@@ -1853,7 +1873,8 @@ namespace LoopMedic
 
             // ---- email alerts (optional: mail.json) ----
             Mail.Start(Paths.Root);
-            if (!simulating) Mail.ProtectingAgain(Paths.Root);
+            // ("Protecting again" for an earlier NOT PROTECTING email is sent from the loop, once protection has
+            //  been fine for a while.)
 
             // ---- why did the PC turn off last time? ----
             Dictionary<string, object> lastOff = Json.ReadFile(Paths.LastPowerOff, 16 * 1024);
@@ -1988,6 +2009,11 @@ namespace LoopMedic
                 : null;
             if (health != null) health.Analyze(Clock.Now);
             double lastWakeMono = started;
+            double lastReadProblemLog = double.NegativeInfinity; string lastReadProblem = null;
+            // NOT PROTECTING while running: nothing at all is being read (pump and CPU temperature both not
+            // responding for 30 s). "Protecting again" waits until protection has been fine for NpClearSeconds,
+            // so a crash/restart loop can't send "NOT PROTECTING" / "Protecting again" back and forth.
+            double healthySince = started, lastNpTry = double.NegativeInfinity; bool npCheck = true; int npSending = 0;
             // After a sleep, no trip for WakeGraceSeconds and every trip timer starts again: Windows' monotonic clock
             // keeps counting while asleep, so a timer started just before the sleep would otherwise look "long
             // enough" on the first reading after waking (fans can read 0 for a moment while waking up).
@@ -2005,8 +2031,18 @@ namespace LoopMedic
                 if (o.CrashAfter > 0 && readStart - started >= o.CrashAfter) { Log.Write("TEST: simulated crash."); Environment.Exit(1); }
                 if (o.HangAfter > 0 && readStart - started >= o.HangAfter) { Log.Write("TEST: simulated hang."); Thread.Sleep(Timeout.Infinite); }
                 if (o.Parent > 0 && !ParentAlive(o.Parent)) { Log.Write("Supervisor is gone - exiting (it will be restarted)."); recorder.StopClean(); lock (checkup) checkup.Save(); src.Close(); return 0; }
-                try { src.Update(); }
-                catch (Exception e) { Log.Write("Sensor update failed: " + e.Message); continue; }
+                // A failed update must never skip the rest of the loop: status.json would go stale, the supervisor
+                // would restart this worker over and over, and nobody would be told. Instead the readings count as
+                // "unknown" for this check (the not-responding rules and the NOT PROTECTING email take it from there).
+                bool readFailed = false;
+                string readProblem = null;
+                try { src.Update(); var lhm = src as LhmSensors; if (lhm != null) readProblem = lhm.Problem; }
+                catch (Exception e) { readFailed = true; readProblem = e.Message; }
+                if (readProblem != null && (Clock.Mono - lastReadProblemLog >= 300 || readProblem != lastReadProblem))
+                {
+                    Log.Write("Sensor update failed" + (readFailed ? "" : " (one device)") + ": " + readProblem);
+                    lastReadProblemLog = Clock.Mono; lastReadProblem = readProblem;
+                }
                 double now = Clock.Mono;
                 DateTime wall = Clock.Now;
 
@@ -2038,9 +2074,9 @@ namespace LoopMedic
                 double elapsed = now - started;
 
                 // ---- pump reading + the jump rule ----
-                double? raw = pump != null ? pump.Read() : null;
+                double? raw = pump != null && !readFailed ? pump.Read() : null;
                 if (simulating) raw = elapsed < o.SimulateHealthy ? 2400 : o.SimulatePump;
-                double? temp = cpuTemp != null ? cpuTemp.Read() : null;
+                double? temp = cpuTemp != null && !readFailed ? cpuTemp.Read() : null;
                 double? rpm;
                 if (!raw.HasValue) { rpm = null; pending = null; }
                 else if (!accepted.HasValue) { rpm = raw; }
@@ -2086,7 +2122,7 @@ namespace LoopMedic
                         Log.Write(Pw + " is spinning (" + F(rpm) + " rpm) - the never-spun power-off is armed again.");
                     }
                 }
-                double? load = cpuLoad != null ? cpuLoad.Read() : null;
+                double? load = cpuLoad != null && !readFailed ? cpuLoad.Read() : null;
                 if (!rpm.HasValue && (pump != null || simulating)) { if (!pumpNullSince.HasValue) pumpNullSince = now; } else pumpNullSince = null;
                 if (!temp.HasValue && cpuTemp != null) { if (!tempNullSince.HasValue) tempNullSince = now; } else tempNullSince = null;
 
@@ -2194,6 +2230,24 @@ namespace LoopMedic
                     }
                 }
                 else { pumpSlowSince = null; pumpSlowReported = false; }
+                bool nothingWatched = (pump == null || (pumpNullSince.HasValue && now - pumpNullSince.Value >= 30)) &&
+                                      (cpuTemp == null || (tempNullSince.HasValue && now - tempNullSince.Value >= 30)) &&
+                                      (pump != null || cpuTemp != null);
+                if (nothingWatched)
+                {
+                    healthySince = now;
+                    if (now - lastNpTry >= 30 && Interlocked.CompareExchange(ref npSending, 1, 0) == 0)   // one email per boot (the mark file); this only retries
+                    {
+                        npCheck = true; lastNpTry = now;
+                        string bid = CurrentBootId(), why = "No sensor is responding (" + (readProblem ?? "no readings") + ") - nothing is being watched.";
+                        ThreadPool.QueueUserWorkItem(delegate { try { Mail.SendNotProtecting(Paths.Root, bid, why); } finally { Interlocked.Exchange(ref npSending, 0); } });
+                    }
+                }
+                else if (npCheck && !simulating && now - healthySince >= o.NpClearSeconds)
+                {
+                    npCheck = false;
+                    Mail.ProtectingAgain(Paths.Root);
+                }
                 string degradedText = string.Join(" | ", degraded);
                 if (degradedText != lastDegradedText)
                 {
@@ -2446,11 +2500,12 @@ namespace LoopMedic
 
         static LhmSensors OpenLhm() { return new LhmSensors(); }
 
-        static string CurrentBootId()
+        static string CurrentBootId() { return BootIdFor(opt); }
+        public static string BootIdFor(Options o)
         {
             try
             {
-                var fe = opt != null && opt.FakeSensors != null ? Json.ReadFile(opt.FakeSensors, 1024 * 1024) : null;
+                var fe = o != null && o.FakeSensors != null ? Json.ReadFile(o.FakeSensors, 1024 * 1024) : null;
                 return fe != null ? (Json.Str(fe, "bootId") ?? "") : Recorder.ReadBootId();
             }
             catch { return ""; }
@@ -2796,6 +2851,8 @@ namespace LoopMedic
             try { if (!mutex.WaitOne(TimeSpan.FromSeconds(5))) return 0; } catch (AbandonedMutexException) { }
 
             var recent = new Queue<double>();
+            var lastHour = new Queue<double>();   // restarts in the last hour: 5 or more = NOT PROTECTING email
+            int npSending = 0;
             int myPid = Process.GetCurrentProcess().Id;
             while (true)
             {
@@ -2835,6 +2892,19 @@ namespace LoopMedic
                 recent.Enqueue(Clock.Mono);
                 while (recent.Count > 0 && Clock.Mono - recent.Peek() > 120) recent.Dequeue();
                 if (recent.Count > 5) wait = 30;
+                if (hung || (code != 2 && code != 3 && code != 4))   // 2-4 email for themselves (config / sensors broken)
+                {
+                    lastHour.Enqueue(Clock.Mono);
+                    while (lastHour.Count > 0 && Clock.Mono - lastHour.Peek() > 3600) lastHour.Dequeue();
+                    if (lastHour.Count >= 5 && Interlocked.CompareExchange(ref npSending, 1, 0) == 0)
+                    {
+                        string why = "The LoopMedic watchdog keeps " + (hung ? "freezing" : "stopping") + " (" + lastHour.Count +
+                                     " restarts in the last hour), so protection has gaps. See loopmedic.log.";
+                        if (lastHour.Count == 5) Log.Write("Supervisor: 5 restarts in an hour - NOT PROTECTING properly.");
+                        string bid = Watchdog.BootIdFor(o);
+                        ThreadPool.QueueUserWorkItem(delegate { try { Mail.SendNotProtecting(Paths.Root, bid, why); } finally { Interlocked.Exchange(ref npSending, 0); } });
+                    }
+                }
                 if (!hung)
                 {
                     Log.Write("Supervisor: the watchdog exited (code " + code + ") - restarting in " + wait + " s.");

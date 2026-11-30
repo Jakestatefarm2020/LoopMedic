@@ -19,6 +19,13 @@ LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers 
   after waking (fans can read 0 for a moment while waking up). Now every watch starts again after a sleep,
   with 20 s to settle first. A slow sensor read is not treated as a sleep. Linux does the same for parity.
 
+- Fixed: sensor errors can no longer stop protection quietly. Each sensor device is read on its own, so one
+  flaky device can't block the others; a device that fails reads as "not responding", never as its old value.
+  The tray keeps getting a status (DEGRADED) instead of going stale. You now get the NOT PROTECTING email
+  when no sensor at all has answered for 30 s, or when the watchdog has had to be restarted 5 times in an
+  hour. "Protecting again" is sent once protection has been fine for 2 minutes (so a crash loop can't send
+  the two emails back and forth).
+
 ## 2.4.0 — 2026-11-29
 
 - **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and

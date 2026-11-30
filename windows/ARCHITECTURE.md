@@ -79,6 +79,13 @@ The worker reads only **dates** from `control\` files and ignores everything els
    Stopwatch counts sleep, so without this a watch started just before a sleep could finish on the first
    reading after waking. A slow sensor read doesn't count as a sleep (resetting then could hold off a real
    trip). Linux spots a sleep as CLOCK_BOOTTIME running ahead of CLOCK_MONOTONIC and does the same.
+   **Sensor errors:** each LHM device is updated on its own (try/catch per device); a device whose update
+   failed reads as unknown (null) that round, never as its last value. A failed update never skips the rest
+   of the loop, so status.json keeps being written. **NOT PROTECTING** is emailed (once per boot, up to 5
+   tries) when: setup/sensors are broken at start (as before); no watched sensor has answered for 30 s; or
+   the supervisor has restarted the watchdog 5 times in an hour (Linux: the service started 5 times in an
+   hour, counted in `starts.json`, or the checks themselves keep failing for 30 s). "Protecting again" waits
+   until protection has been fine for 120 s.
 
 7. **Never spun since boot** (pump ≤ `PumpStoppedRpm` on every reading so far, so rule 2 is held - it could
    be a speed cable on the wrong header): DEGRADED warning (important email). It trips anyway if the CPU

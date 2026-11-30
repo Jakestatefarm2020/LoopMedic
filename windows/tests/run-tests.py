@@ -61,7 +61,7 @@ class Rig:
                "clockOffsetSeconds": s["clockOffsetSeconds"], "privilegeFail": s["privilegeFail"]}
         if s.get("oneShot"):
             doc["oneShot"], doc["oneShotNonce"] = s["oneShot"], s["oneShotNonce"]
-        for k in ("bootId", "shutdownEvents"):      # power-off log tests: this "boot" + Windows' shutdown events
+        for k in ("bootId", "shutdownEvents", "updateThrows"):   # power-off log tests: this "boot" + shutdown events; failing reads
             if k in s:
                 doc[k] = s[k]
         self.write_json("fake-sensors.json", doc)
@@ -88,11 +88,15 @@ class Rig:
             return "timeout"
 
     def status(self):
-        try:
-            with open(os.path.join(self.root, "status.json"), encoding="utf-8") as f:
-                return json.load(f)
-        except Exception as e:  # noqa: BLE001
-            return {"state": f"<no status: {e}>"}
+        err = None
+        for _ in range(5):   # the watchdog replaces status.json atomically; a read can land mid-replace
+            try:
+                with open(os.path.join(self.root, "status.json"), encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception as e:  # noqa: BLE001
+                err = e
+                time.sleep(0.1)
+        return {"state": f"<no status: {err}>"}
 
     def log(self):
         try:
@@ -1164,13 +1168,57 @@ def t_not_protecting_email_once_then_back():
     log = r.log()
     with open(os.path.join(r.root, "config.json"), "w") as f:
         f.write(good)
-    r.start(duration=10); r.wait()
+    r.start("--np-clear-seconds", 3, duration=10); r.wait()
     time.sleep(1)
     subs = smtp.subjects(); p = []
     expect(sum("NOT PROTECTING" in s for s in subs) == 1, f"one NOT PROTECTING email ({subs})", p)
     expect(any("Protecting again" in s for s in subs), f"protecting-again email ({subs})", p)
     expect(log.count("ERROR: config.json can't be read") == 1, f"logged once, not every retry ({log.count('ERROR: config.json')})", p)
     expect(not os.path.exists(os.path.join(r.root, "not-protecting-mail.json")), "marker cleared", p)
+    return p
+
+
+def status_age(r):
+    try:
+        return (datetime.now().astimezone() - datetime.fromisoformat(r.status()["at"])).total_seconds()
+    except Exception:  # noqa: BLE001
+        return 999
+
+
+def t_sensor_update_failure_still_reports():
+    """Every sensor update throws: status.json keeps being written (DEGRADED, not a stale file and a restart
+    loop), NOT PROTECTING is emailed, and "Protecting again" once the sensors are back."""
+    smtp = FakeSmtp()
+    r = Rig("update_throws"); r.push(bootId="420")
+    r.write_json("mail.json", mail_json(smtp.port))
+    r.start("--np-clear-seconds", 6, duration=62)
+    time.sleep(6); r.push(updateThrows=True)
+    time.sleep(40); st = r.status(); age = status_age(r)
+    r.push(updateThrows=False)
+    r.wait(); time.sleep(1)
+    log = r.log(); subs = smtp.subjects(); p = []
+    expect(st["state"] == "DEGRADED", f"DEGRADED while reads fail: {st['state']}", p)
+    expect(age < 8, f"status.json still being written ({age:.0f} s old)", p)
+    expect("Sensor update failed" in log, "failure logged", p)
+    expect(log.count("Sensor update failed") <= 2, f"logged once, not every check ({log.count('Sensor update failed')})", p)
+    expect(sum("NOT PROTECTING" in s for s in subs) == 1, f"one NOT PROTECTING email ({subs})", p)
+    expect(any("Protecting again" in s for s in subs), f"protecting-again email after the reads came back ({subs})", p)
+    return p
+
+
+def t_restart_loop_not_protecting():
+    """The watchdog keeps crashing: after 5 restarts in an hour the supervisor emails NOT PROTECTING."""
+    smtp = FakeSmtp()
+    r = Rig("restart_loop"); r.push(bootId="421")
+    r.write_json("mail.json", mail_json(smtp.port))
+    r.start("--crash-after", 3, duration=0, supervise=True)
+    time.sleep(45)
+    r.proc.kill()
+    time.sleep(2)
+    log = r.log(); subs = smtp.subjects(); p = []
+    expect("5 restarts in an hour" in log, "restart loop noticed", p)
+    expect(sum("NOT PROTECTING" in s for s in subs) == 1, f"one NOT PROTECTING email ({subs})", p)
+    expect(not any("Protecting again" in s for s in subs), f"no 'Protecting again' while it keeps crashing ({subs})", p)
     return p
 
 

@@ -1128,12 +1128,48 @@ def t_not_protecting_email_once_then_back():
     r.start(duration=4); r.wait()
     r.start(duration=4); r.wait()            # the same problem again, same boot: no second email
     w(os.path.join(r.root, "config.json"), good)
-    r.start(duration=8); r.wait()
+    r.start("--np-clear-seconds", 3, duration=8); r.wait()
     time.sleep(1)
     subs = smtp.subjects(); p = []
     expect(sum("NOT PROTECTING" in s for s in subs) == 1, f"one NOT PROTECTING email ({subs})", p)
     expect(any("Protecting again" in s for s in subs), f"protecting-again email ({subs})", p)
     expect(not os.path.exists(os.path.join(r.root, "not-protecting-mail.json")), "marker cleared", p)
+    return p
+
+
+def status_age(r):
+    try:
+        return (datetime.now().astimezone() - datetime.fromisoformat(r.status()["at"])).total_seconds()
+    except Exception:  # noqa: BLE001
+        return 999
+
+
+def t_loop_errors_still_report():
+    """Every check fails: status.json keeps being written (DEGRADED, so the tray doesn't just go Offline) and
+    NOT PROTECTING is emailed after 30 s."""
+    smtp = FakeSmtp()
+    r = Rig("loop_errors"); set_boot(r, "boot-l"); write_mail(r, smtp.port)
+    r.start("--simulate-loop-error-after", 5, duration=46)
+    time.sleep(42); st = r.status(); age = status_age(r)
+    r.wait(); time.sleep(1)
+    log = r.log(); subs = smtp.subjects(); p = []
+    expect(st["state"] == "DEGRADED", f"DEGRADED while checks fail: {st['state']}", p)
+    expect(age < 5, f"status.json still being written ({age:.0f} s old)", p)
+    expect(log.count("Loop error") == 1, f"logged once, not every check ({log.count('Loop error')})", p)
+    expect(sum("NOT PROTECTING" in s for s in subs) == 1, f"one NOT PROTECTING email ({subs})", p)
+    return p
+
+
+def t_restart_loop_not_protecting():
+    """systemd keeps restarting the service: the 5th start in an hour (same boot) emails NOT PROTECTING."""
+    smtp = FakeSmtp()
+    r = Rig("restart_loop"); set_boot(r, "boot-r"); write_mail(r, smtp.port)
+    for _ in range(5):
+        r.start(duration=2); r.wait()
+    time.sleep(2)
+    log = r.log(); subs = smtp.subjects(); p = []
+    expect("Started 5 times in the last hour" in log, "restart loop noticed", p)
+    expect(sum("NOT PROTECTING" in s for s in subs) == 1, f"one NOT PROTECTING email ({subs})", p)
     return p
 
 

@@ -1553,6 +1553,8 @@ def main(argv=None):
     ap.add_argument("--simulate-healthy", type=int, default=0)
     ap.add_argument("--duration", type=int, default=0)
     ap.add_argument("--simulate-stall", type=int, default=0, help="freeze one check for N extra seconds (tests the Stalled log line)")
+    ap.add_argument("--np-clear-seconds", type=int, default=120, help="healthy this long before 'Protecting again' (tests)")
+    ap.add_argument("--simulate-loop-error-after", type=int, default=0, help="tests: every check fails after S seconds")
     ap.add_argument("--simulate-sleep", type=int, default=0, help="pretend the PC slept N seconds (tests the after-wake reset)")
     ap.add_argument("--simulate-sleep-at", type=int, default=10, help="when --simulate-sleep happens (seconds after start)")
     ap.add_argument("--selftest-interval-hours", type=float, default=24 * 30)
@@ -1758,8 +1760,8 @@ def main(argv=None):
 
     # ---- email alerts (optional: mail.json)
     mail = Mail(a.mail, mail_key, log, a.mail_check_seconds).start()
-    if not simulating:
-        protecting_again(a.data_dir, mail)
+    # ("Protecting again" for an earlier NOT PROTECTING email is sent from the loop, once protection has been
+    #  fine for a while - so a restart loop can't send NOT PROTECTING / Protecting again back and forth.)
 
     # ---- why did the PC turn off last time?
     last_off = read_json(last_off_path)
@@ -1782,6 +1784,36 @@ def main(argv=None):
 
     # ---- power-off log: move the previous boot's recording aside FIRST, then judge how that boot ended
     boot_id = read_boot_id(a.proc)
+
+    # ---- NOT PROTECTING while running (one email per boot; mail_not_protecting keeps the mark file)
+    np_lock = threading.Lock()
+
+    def send_np(msgs):
+        if not np_lock.acquire(blocking=False):
+            return
+
+        def run():
+            try:
+                mail_not_protecting(a.data_dir, a.mail, mail_key, log, boot_id, msgs)
+            finally:
+                np_lock.release()
+        threading.Thread(target=run, daemon=True, name="np-mail").start()
+
+    # systemd restarts the service when it exits or stops answering; 5 starts in an hour (this boot) means
+    # protection has gaps, so that's NOT PROTECTING too (the email the review found missing).
+    starts_path = os.path.join(a.data_dir, "starts.json")
+    try:
+        sd = read_json(starts_path)
+        bc = boot_clock()
+        times = [t for t in (sd.get("t") or []) if isinstance(t, (int, float)) and 0 <= bc - t < 3600] \
+            if isinstance(sd, dict) and sd.get("boot") == boot_id else []
+        times.append(round(bc, 1))
+        write_json_durable(starts_path, {"boot": boot_id, "t": times[-20:]})
+        if len(times) >= 5 and not simulating:
+            log(f"Started {len(times)} times in the last hour - NOT PROTECTING properly.", 3)
+            send_np([f"The LoopMedic service keeps restarting ({len(times)} starts in the last hour), so protection has gaps. See the log."])
+    except Exception as e:  # noqa: BLE001 - only bookkeeping
+        log(f"Couldn't count restarts ({e!r}).")
     flight_info = {"pumpLabel": pw, "pumpWatched": bool(pump or simulating), "pumpMin": pump_min, "pumpStopped": pump_stopped, "cpuMax": cpu_max}
     try:
         recorder = Recorder(a.data_dir, log, poll_s, boot_id, flight_info)
@@ -1912,6 +1944,12 @@ def main(argv=None):
     wake_grace_until = 0.0
     last_boot_clock = boot_clock()
     sleep_offset = 0.0              # tests: --simulate-sleep adds to the boot clock
+    # NOT PROTECTING while running: nothing at all is being read (pump and CPU temperature both not responding
+    # for 30 s), or every check keeps failing. "Protecting again" waits until it's been fine for --np-clear-seconds.
+    healthy_since = started
+    np_check = True
+    last_np_try = float("-inf")
+    loop_err_since = None
     last_mail_test = datetime.now()
 
     def run_selftest():
@@ -1983,6 +2021,8 @@ def main(argv=None):
             if a.simulate_stall > 0 and not stall_sim_done and read_start - started >= 4:
                 stall_sim_done = True
                 time.sleep(a.simulate_stall)
+            if a.simulate_loop_error_after and read_start - started >= a.simulate_loop_error_after:
+                raise RuntimeError("simulated loop error")
             raw = pump.read() if pump else None
             temp = cpu_temp.read() if cpu_temp else None
             mono = time.monotonic()
@@ -2188,6 +2228,17 @@ def main(argv=None):
                         pump_slow_reported = True
             else:
                 pump_slow_since, pump_slow_reported = None, False
+            nothing_watched = (pump is None or (pump_null_since is not None and mono - pump_null_since >= 30)) and \
+                (cpu_temp is None or (temp_null_since is not None and mono - temp_null_since >= 30)) and \
+                (pump is not None or cpu_temp is not None)
+            if nothing_watched:
+                healthy_since = mono
+                if mono - last_np_try >= 30:
+                    np_check, last_np_try = True, mono
+                    send_np(["No sensor is responding - nothing is being watched."])
+            elif np_check and not simulating and mono - healthy_since >= a.np_clear_seconds and loop_err_since is None:
+                np_check = False
+                protecting_again(a.data_dir, mail)
             dtext = " | ".join(degraded)
             if dtext != last_degraded:
                 if dtext:
@@ -2385,11 +2436,22 @@ def main(argv=None):
                 "fans": [{"name": f.label, "rpm": rpm if (pump and f.id == pump.id) else f.read(), "pump": bool(pump and f.id == pump.id)} for f in fans],
             })
             sd_notify("WATCHDOG=1")
+            loop_err_since = None
         except Exception as e:  # noqa: BLE001 - the watchdog must keep running
             tb = e.__traceback__
             while tb and tb.tb_next:
                 tb = tb.tb_next
-            log(f"Loop error (continuing): {e!r}" + (f" at line {tb.tb_lineno}" if tb else ""), 3)
+            m = time.monotonic()
+            if loop_err_since is None:
+                loop_err_since = m
+                log(f"Loop error (continuing): {e!r}" + (f" at line {tb.tb_lineno}" if tb else ""), 3)
+            # Still tell the tray (it would otherwise go stale and say Offline). No WATCHDOG=1 here: if checks
+            # keep failing, systemd restarts the service, which may fix it - and 5 restarts an hour emails.
+            msg = f"LoopMedic's checks are failing ({e!r}) - NOT PROTECTING right now."
+            write_status(status_path, {"at": now_iso(), "state": "DEGRADED", "version": VERSION, "degraded": [msg], "fans": []})
+            if m - loop_err_since >= 30 and m - last_np_try >= 30:
+                np_check, last_np_try, healthy_since = True, m, m
+                send_np([msg])
 
 
 if __name__ == "__main__":
