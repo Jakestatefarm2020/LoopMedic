@@ -239,8 +239,8 @@ try {
     } elseif (-not (Test-Path $mailDest)) {
         @'
 {
-  "_read_me": "LoopMedic email alerts (optional). Fill in your mail server, set Enabled to true and save. Open this file in Notepad run as administrator. LoopMedic picks up the change within seconds - no restart. Type the password as plain text: LoopMedic encrypts it as soon as it sees it, and only this PC can read it back. Then right-click the tray icon > Send a test email.",
-  "_security": "starttls = port 587 (most providers). none = port 25 (a local relay with no encryption). Port 465 (SSL) is not supported.",
+  "_read_me": "LoopMedic email alerts (optional). Fill in your mail server, set Enabled to true and save. Open this file in Notepad run as administrator. LoopMedic picks up the change within seconds - no restart. Type the password as plain text: LoopMedic encrypts it as soon as it sees it (a copied file is useless on another PC; on this PC the real protection is that this file is admin-only - use an app password). Then right-click the tray icon > Send a test email.",
+  "_security": "starttls = port 587 (most providers). none = port 25 (a local relay with no encryption; the username and password are NOT sent). Port 465 (SSL) is not supported.",
   "_tip": "Gmail, Outlook and most big providers need an app password here, not your normal password. To = one address, or several separated by commas.",
   "Enabled": false,
   "Server": "smtp.example.com",

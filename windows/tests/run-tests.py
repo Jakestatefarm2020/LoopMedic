@@ -356,6 +356,46 @@ def t_cpu_hovering_at_limit_still_trips():
     return p
 
 
+def t_stuck_cpu_temp_warns():
+    # the same CPU temperature while the load swings 5 % <-> 80 % -> "may be stuck" warning (never a trip)
+    r = Rig("stuck_temp", temp=55).start("--stuck-seconds", 6, duration=20)
+    stop = threading.Event()
+
+    def swing():
+        hi = False
+        while not stop.is_set():
+            r.push(load=80 if hi else 5)
+            hi = not hi
+            time.sleep(2 * 2)
+    threading.Thread(target=swing, daemon=True).start()
+    time.sleep(20 - 3); st = r.status()
+    r.wait(); stop.set(); log = r.log(); p = []
+    expect(st.get("state") == "DEGRADED" and any("may be stuck" in d for d in st.get("degraded", [])), f"stuck temperature warning ({st.get('state')})", p)
+    expect("DRY RUN - trip" not in log, "never a power-off", p)
+    return p
+
+
+def t_steady_temp_at_steady_load_not_stuck():
+    # a whole-degree sensor sitting still at idle is NOT stuck, and neither is a fixed-speed pump this soon
+    r = Rig("steady_temp", temp=55)
+    r.push(load=5)
+    r.start("--stuck-seconds", 6, duration=20)
+    time.sleep(20 - 3); st = r.status()
+    r.wait(); p = []
+    expect(not any("stuck" in d for d in st.get("degraded", [])), f"no stuck warning ({st.get('degraded')})", p)
+    return p
+
+
+def t_stuck_pump_quiet_note():
+    # exactly the same rpm for 3 x --stuck-seconds -> a quiet note only (not DEGRADED)
+    r = Rig("stuck_pump", temp=55).start("--stuck-seconds", 4, duration=22)
+    time.sleep(19); st = r.status()
+    r.wait(); p = []
+    expect(any("has read exactly" in n for n in st.get("notes", [])), f"note in status.json ({st.get('notes')})", p)
+    expect(st.get("state") == "ARMED", f"stays ARMED ({st.get('state')})", p)
+    return p
+
+
 def t_pause_capped():
     r = Rig("pause").start(duration=22)
     time.sleep(6); r.control("pause.json", "until", datetime(2099, 1, 1))
@@ -1007,6 +1047,8 @@ def t_mail_on_trip_password_encrypted():
     expect("Email alerts on" in log, "mail switched on at start", p)
     expect(any("POWERING OFF" in s for s in smtp.subjects()), f"power-off email received ({smtp.subjects()})", p)
     expect("WOULD POWER OFF NOW" in log, "the power-off still happened", p)
+    expect(not any(smtp.logins), "no login sent over a plain (\"Security\": \"none\") connection", p)
+    expect("Username and password NOT sent" in log, "and the log says why", p)
     return p
 
 

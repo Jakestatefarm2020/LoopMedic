@@ -479,8 +479,11 @@ in Notepad run as administrator (the file is admin-only):
   Port 465 (SSL) isn't supported - nearly every provider also offers 587.
   Gmail, Outlook and most big providers need an APP PASSWORD.
 Save it and LoopMedic picks it up within a few seconds - no restart.
-Type the password as plain text: LoopMedic encrypts it straight away
-(only this PC can read it back). If the file has a mistake, the log says
+Type the password as plain text: LoopMedic encrypts it straight away,
+so a copy of the file is useless on another PC. On this PC, though, any
+program can decrypt it - what really protects it is that mail.json is
+admin-only. Use an APP PASSWORD, not your main one. With "none", the
+username and password are never sent (they'd go unencrypted). If the file has a mistake, the log says
 so and the previous mail settings keep working.
 Then right-click the shield > Send a test email.
 "MonthlyCheckup": true also emails the monthly checkup (subject "all good"

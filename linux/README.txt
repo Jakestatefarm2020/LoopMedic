@@ -336,7 +336,8 @@ EMAIL ALERTS (optional)
   Port 465 isn't supported. Most big providers need an APP PASSWORD.
   Saved changes apply within seconds - no restart. Type the password as
   plain text: LoopMedic obfuscates it at once with a key stored on this
-  PC (root-only), so it isn't readable at a glance. That isn't real
+  PC (root-only), so it isn't readable at a glance. With "none", the
+  username and password are never sent (they'd go unencrypted). That isn't real
   protection: root can recover it, so use an APP PASSWORD, not your
   main one. A mistake in the file is logged and the previous settings
   keep working.

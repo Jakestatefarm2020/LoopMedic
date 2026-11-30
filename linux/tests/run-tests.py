@@ -371,6 +371,46 @@ def t_cpu_hovering_at_limit_still_trips():
     return p
 
 
+def t_stuck_cpu_temp_warns():
+    # the same CPU temperature while the load swings 5 % <-> 80 % -> "may be stuck" warning (never a trip)
+    r = Rig("stuck_temp", temp=55).start("--stuck-seconds", 6, duration=16)
+    stop = threading.Event()
+
+    def swing():
+        hi = False
+        while not stop.is_set():
+            r.set_load(80 if hi else 5)
+            hi = not hi
+            time.sleep(1 * 2)
+    threading.Thread(target=swing, daemon=True).start()
+    time.sleep(16 - 3); st = r.status()
+    r.wait(); stop.set(); log = r.log(); p = []
+    expect(st.get("state") == "DEGRADED" and any("may be stuck" in d for d in st.get("degraded", [])), f"stuck temperature warning ({st.get('state')})", p)
+    expect("DRY RUN - trip" not in log, "never a power-off", p)
+    return p
+
+
+def t_steady_temp_at_steady_load_not_stuck():
+    # a whole-degree sensor sitting still at idle is NOT stuck, and neither is a fixed-speed pump this soon
+    r = Rig("steady_temp", temp=55)
+    r.set_load(5)
+    r.start("--stuck-seconds", 6, duration=16)
+    time.sleep(16 - 3); st = r.status()
+    r.wait(); p = []
+    expect(not any("stuck" in d for d in st.get("degraded", [])), f"no stuck warning ({st.get('degraded')})", p)
+    return p
+
+
+def t_stuck_pump_quiet_note():
+    # exactly the same rpm for 3 x --stuck-seconds -> a quiet note only (not DEGRADED)
+    r = Rig("stuck_pump", temp=55).start("--stuck-seconds", 4, duration=22)
+    time.sleep(19); st = r.status()
+    r.wait(); p = []
+    expect(any("has read exactly" in n for n in st.get("notes", [])), f"note in status.json ({st.get('notes')})", p)
+    expect(st.get("state") == "ARMED", f"stays ARMED ({st.get('state')})", p)
+    return p
+
+
 def t_pause_capped():
     r = Rig("pause").start(duration=14)
     time.sleep(4); r.control("pause.json", "until", datetime(2099, 1, 1))
@@ -995,7 +1035,14 @@ def t_mail_on_trip_password_scrambled():
     text = open(os.path.join(r.root, "mail.json"), encoding="utf-8").read()
     expect("hunter2-test" not in text and '"PasswordProtected"' in text, "password scrambled in mail.json", p)
     expect(any("POWERING OFF" in s for s in smtp.subjects()), f"power-off email received ({smtp.subjects()})", p)
-    expect(any(base64.b64decode(l).decode(errors="replace") == "hunter2-test" for l in smtp.logins if l), "server got the real password back", p)
+    expect(not any(smtp.logins), "no login sent over a plain (\"Security\": \"none\") connection", p)
+    expect("Username and password NOT sent" in log, "and the log says why", p)
+    # the scrambled password still reads back (it is sent once STARTTLS is used)
+    code = ("import sys, json; sys.path.insert(0, sys.argv[1]); import loopmedic as m; "
+            "mm = m.Mail(sys.argv[2], sys.argv[3], print); print(mm._unprotect(json.load(open(sys.argv[2]))['PasswordProtected']))")
+    back = subprocess.run([sys.executable, "-c", code, os.path.join(REPO, "loopmedic"), os.path.join(r.root, "mail.json"),
+                           os.path.join(r.root, "mail.key")], capture_output=True, text=True, timeout=30).stdout.strip()
+    expect(back.endswith("hunter2-test"), f"the scrambled password decodes back ({back[-20:]!r})", p)
     expect("WOULD POWER OFF NOW" in log, "the power-off still happened", p)
     expect(any("POWERING OFF" in m and "Readings from the last minute" in m for m in smtp.mails), "power-off email carries the last minute", p)
     return p

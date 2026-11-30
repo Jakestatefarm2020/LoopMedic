@@ -88,6 +88,9 @@ ignores everything else in them. Its own "power off now" for the helper (hotter,
    pop-up, no email, never a trip. The thresholds are tighter than the never-spun rule's on purpose: games
    can run a CPU warm at low total load. No load reading = no note. A pump that hasn't spun has the never-spun
    trip instead.
+   **Stuck sensors** (never a trip): the CPU temperature exactly unchanged for 10 min while the load swung by
+   30+ points is a DEGRADED warning (unchanged alone isn't enough: whole-degree sensors sit still at idle).
+   The pump at exactly the same rpm for 30 min is a quiet note (some coolers report a fixed value).
 4. **CPU ≥ limit** for `CpuHotSeconds`: trip. Hysteresis: once the watch has started it keeps counting while
    the CPU stays ≥ limit − 1, so readings flickering around the limit can't restart it. The limit comes from config (kept between 60 °C and the CPU's
    Tjmax, see the CPU limit note under 9), or, if it is 0 / over 110, from `cpu-limits.json` (trip = Tjmax − 5,
@@ -177,7 +180,11 @@ Optional, off until `mail.json` says `"Enabled": true`. The worker loads it at s
 after a FileSystemWatcher change notice (no polling), with a last-write-time check once a minute as a
 backstop. A bad file is logged and the previous settings stay in use; protection is never restarted.
 A plain-text `Password` is replaced at once by `PasswordProtected` (DPAPI, LocalMachine scope plus a fixed
-entropy, so only this PC can decrypt it), and the file's ACL is reset to SYSTEM + Administrators.
+entropy), and the file's ACL is reset to SYSTEM + Administrators. Be clear about what that buys: the blob
+can't be decrypted on another PC, but on this PC **any process** can decrypt it (LocalMachine scope, and the
+entropy is in this public source). The real protection is the file's admin-only ACL; DPAPI only keeps the
+password from being readable at a glance or in a copied file. Use an app password. With `"Security": "none"`
+the username and password are never sent (they'd travel in plain text); a no-login local relay still works.
 Messages go into a queue served by a background thread (`SmtpClient`, 20 s timeout, STARTTLS or none;
 important ones retry for ~15 min, others are capped at 6 an hour). A trip never waits on mail.
 
@@ -221,7 +228,7 @@ fresh, so it can never stop the watchdog.
 | Tampering with the program files | admin-only ACL. The SYSTEM task never runs anything a normal user can edit. The ACL is set before any file is copied in, and only on a folder an administrator (or SYSTEM) owns: a standard user who made `C:\ProgramData\LoopMedic` first would own it and could rewrite its permissions later, so the installer moves such a folder (or a link/junction in its place) aside as `LoopMedic.untrusted-<date>` and makes a fresh one, owned by Administrators. Setup and the updater don't read settings from an untrusted folder. Uninstall removes links inside the folder as links first (and a folder that is itself a link as just the link), so it never deletes through one. |
 | A fake or altered update (hijacked account, swapped download) | refused unless signed with the release key, which never leaves the author's PC. The first download from the Releases page is trusted as-is (HTTPS from GitHub). |
 | Sensor noise / bad tach | jump rule; only a *stopped* pump trips |
-| The mail password on disk | encrypted with DPAPI (this PC only) as soon as it is seen; admin-only file. An admin on the PC can still recover it - use an app password. |
+| The mail password on disk | admin-only file (the real protection). Also DPAPI-encrypted as soon as it is seen, which stops a copied file from being read elsewhere - but any process on this PC can decrypt it, so an admin (or anything that can read the file) can recover it. Use an app password. Never sent over an unencrypted connection. |
 | Other software running as the user swapping the update in %TEMP% before the admin prompt | the tray hands the files to the INSTALLED `LoopMedic.exe --apply-update` (admin-only folder), which copies them into an admin-only `staging\`, checks the signature again there with its own built-in key, refuses a version not newer than itself (`--allow-downgrade` / `-AllowDowngrade` for deliberate rollbacks; the tray never passes it), refuses zip paths outside the folder, and starts the new `Update-LoopMedic.ps1` from staging with Windows PowerShell's full path and only Windows' module folders. Linux: the same in `/opt/loopmedic/loopmedic.py --apply-update`, staging in `/var/lib/loopmedic/staging` (root, 700). |
 | A dead or slow mail server | sends run on their own thread with timeouts; trips and power-offs never wait for them |
 | Pulse-count mismatch (rpm wrong by 2×) | only a *stopped* pump trips. Slow = warning. |

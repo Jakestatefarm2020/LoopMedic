@@ -85,6 +85,15 @@ LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers 
   changed speed setting. A pump running dry or with air in it often spins faster. Changed the speed on
   purpose? Tray > Relearn normal pump speed, as for a slower pump.
 
+- Security: with "Security": "none" (no encryption) the email username and password are never sent - they
+  would travel as plain text. A local relay that needs no login still works; a server that needs a login
+  should use port 587 with "starttls". The log says so when mail settings load.
+- New warning (never a power-off): the CPU temperature reads exactly the same for 10 minutes while the CPU
+  load swings by 30+ points - the sensor may be stuck, and the CPU trip relies on it. A pump reading exactly
+  the same rpm for 30 minutes is a quiet note in the tray panel only (some coolers report a fixed value).
+- Docs: the mail password note now says plainly what the encryption does and doesn't do: any program on
+  this PC can decrypt it, so what really protects it is mail.json's admin-only permissions.
+
 ## 2.4.0 — 2026-11-29
 
 - **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and

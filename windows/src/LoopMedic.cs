@@ -47,6 +47,7 @@ namespace LoopMedic
         public bool DryRun, Once, NoEventLog, SelfTestRun, RootGiven, AllowDowngrade, ApplyDryRun;
         public string Package, Signature, TestKey;   // --apply-update
         public int NpClearSeconds = 120;   // healthy this long before "Protecting again" (tests make it short)
+        public int StuckSeconds = 600;     // a reading that hasn't changed this long (pump: 3x) counts as stuck (tests make it short)
         public int Duration, SimulateStall, SimulateSleep, SimulateSleepAt = 10, SimulateHealthy, Delay = 30, CrashAfter, HangAfter, Parent;
         public double SimulatePump = -1, SelfTestIntervalHours = 24 * 30, SelfTestMinUptime = 600, CheckupMinDays = Checkup.MinDays;
         public string FakeSensors, TripStarted, TripId, Reason = "", Kind = "pump";
@@ -87,6 +88,7 @@ namespace LoopMedic
                     case "--simulate-pump": o.SimulatePump = ParseDouble(next(), -1); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--crash-after": o.CrashAfter = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--np-clear-seconds": o.NpClearSeconds = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
+                    case "--stuck-seconds": o.StuckSeconds = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--hang-after": o.HangAfter = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--fake-sensors": o.FakeSensors = next(); o.PassThrough.Add(k); o.PassThrough.Add(o.FakeSensors); pass = false; break;
                     case "--selftest-interval-hours": o.SelfTestIntervalHours = ParseDouble(next(), o.SelfTestIntervalHours); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
@@ -696,7 +698,15 @@ namespace LoopMedic
             else if (s.Security == "ssl" || s.Port == 465) problem = "port 465 / \"ssl\" isn't supported - use port 587 with \"Security\": \"starttls\"";
             else if (s.Security != "starttls" && s.Security != "none") problem = "\"Security\" must be \"starttls\" or \"none\"";
             if (problem != null) { Log.Write("Mail: mail.json - " + problem + ". Keeping the previous mail settings."); return; }
-            Set(s, "Email alerts on: to " + s.To + " via " + s.Server + ":" + s.Port + " (" + s.Security + ").");
+            string noLogin = "";
+            if (s.Security == "none" && s.User.Length > 0)
+            {
+                // A username/password over a plain connection would travel unencrypted: never sent. A local relay that
+                // needs no login still works; anything else should use port 587 with "Security": "starttls".
+                s.User = ""; s.Password = null;
+                noLogin = " Username and password NOT sent: \"Security\" is \"none\" (no encryption) - use port 587 with \"starttls\" if your server needs a login.";
+            }
+            Set(s, "Email alerts on: to " + s.To + " via " + s.Server + ":" + s.Port + " (" + s.Security + ")." + noLogin);
         }
 
         static void Set(Settings s, string line)
@@ -2017,7 +2027,8 @@ namespace LoopMedic
             double started = Clock.Mono;
             double? pumpBadSince = null, hotSince = null, pumpNullSince = null, tempNullSince = null, pumpSlowSince = null, neverSpunSince = null, lightHotSince = null;
             bool neverSpunHeld = false;   // the guard stopped a never-spun trip this boot
-            bool pumpEverOk = false, pumpSlowReported = false, lightHotLogged = false;
+            bool pumpEverOk = false, pumpSlowReported = false, lightHotLogged = false, pumpStuckLogged = false;
+            double? stuckTempVal = null, stuckTempSince = null, stuckLoadMin = null, stuckLoadMax = null, stuckRpmVal = null, stuckRpmSince = null;
             // "The pump has spun this boot" survives a watchdog restart (crash, hang, update): pump-seen.json, keyed
             // on the boot ID and the pump sensor. Without it, after any restart a pump that had already died would
             // be held as "never spun since boot" and the normal pump trip wouldn't come back.
@@ -2315,6 +2326,40 @@ namespace LoopMedic
                     if (lightHotLogged) Log.Write("Note cleared: CPU " + F(temp) + " C at " + F(load) + "% load.");
                     lightHotSince = null; lightHotLogged = false;
                 }
+                // Stuck sensors (never a trip). CPU temperature: exactly the same value for StuckSeconds while the CPU
+                // load swung by 30+ points - a working sensor would have moved - is a DEGRADED warning. (Only "the same
+                // value" isn't enough: whole-degree sensors can sit still at idle.) Pump: exactly the same rpm for 3x
+                // as long is a quiet note only - some coolers report a fixed value.
+                if (temp.HasValue && !readFailed)
+                {
+                    if (!stuckTempVal.HasValue || temp.Value != stuckTempVal.Value) { stuckTempVal = temp; stuckTempSince = now; stuckLoadMin = stuckLoadMax = load; }
+                    else if (load.HasValue)
+                    {
+                        if (!stuckLoadMin.HasValue || load.Value < stuckLoadMin.Value) stuckLoadMin = load;
+                        if (!stuckLoadMax.HasValue || load.Value > stuckLoadMax.Value) stuckLoadMax = load;
+                    }
+                    if (now - stuckTempSince.Value >= o.StuckSeconds && stuckLoadMin.HasValue && stuckLoadMax.Value - stuckLoadMin.Value >= 30)
+                        degraded.Add("CPU temperature has read exactly " + F(temp) + " C for " + (int)((now - stuckTempSince.Value) / 60) + " min although the CPU load changed - the sensor may be stuck. The CPU trip relies on it: restart the PC, and check the sensor if it stays like this.");
+                }
+                else stuckTempVal = null;
+                string pumpStuckNote = null;
+                if ((pump != null || simulating) && rpm.HasValue && rpm.Value > pumpStoppedRpm && !readFailed)
+                {
+                    if (!stuckRpmVal.HasValue || rpm.Value != stuckRpmVal.Value)
+                    {
+                        if (pumpStuckLogged) Log.Write(Pw + " reading is changing again (" + F(rpm) + " rpm).");
+                        stuckRpmVal = rpm; stuckRpmSince = now; pumpStuckLogged = false;
+                    }
+                    else if (now - stuckRpmSince.Value >= 3.0 * o.StuckSeconds)
+                    {
+                        pumpStuckNote = Pw + " has read exactly " + F(rpm) + " rpm for " + (int)((now - stuckRpmSince.Value) / 60) + " min. Normal for coolers that report a fixed value; otherwise the reading may be stuck (a stuck reading would hide a stopped " + pw + ").";
+                        if (!pumpStuckLogged) { pumpStuckLogged = true; Log.Write("Note: " + pumpStuckNote); }
+                    }
+                }
+                else { stuckRpmVal = null; pumpStuckLogged = false; }
+                var notes = new List<string>();
+                if (lightHotNote != null) notes.Add(lightHotNote);
+                if (pumpStuckNote != null) notes.Add(pumpStuckNote);
                 bool nothingWatched = (pump == null || (pumpNullSince.HasValue && now - pumpNullSince.Value >= 30)) &&
                                       (cpuTemp == null || (tempNullSince.HasValue && now - tempNullSince.Value >= 30)) &&
                                       (pump != null || cpuTemp != null);
@@ -2535,7 +2580,7 @@ namespace LoopMedic
                     bool notWatching = degraded.Any(d => d.Contains("NOT watched") || d.Contains("not responding") || d.Contains("could NOT protect") || d.Contains("self-test FAILED"));
                     lock (checkup)
                     {
-                        checkup.Tick(gap, paused, notWatching, lightHotNote != null ? degraded.Concat(new[] { lightHotNote }) : degraded, temp, rpm, pumpEverOk && trip == null);
+                        checkup.Tick(gap, paused, notWatching, degraded.Concat(notes), temp, rpm, pumpEverOk && trip == null);
                         checkup.MaybeSave(now);
                     }
                 }
@@ -2579,7 +2624,7 @@ namespace LoopMedic
                 }
                 WriteStatus(new Dictionary<string, object> {
                     { "at", Json.Iso(wall) }, { "version", Program.Version }, { "state", state }, { "dryRun", o.DryRun }, { "coolerType", air ? "air" : "aio" },
-                    { "degraded", degraded.ToArray() }, { "notes", lightHotNote != null ? new[] { lightHotNote } : new string[0] }, { "pumpRpm", rpm }, { "cpuTemp", temp }, { "cpuName", cpuNow },
+                    { "degraded", degraded.ToArray() }, { "notes", notes.ToArray() }, { "pumpRpm", rpm }, { "cpuTemp", temp }, { "cpuName", cpuNow },
                     { "pumpMinRpm", pumpMinRpm }, { "pumpStoppedRpm", pumpStoppedRpm }, { "cpuMaxTemp", tempCheckOn ? cpuMaxTempC : 0 },
                     { "dayMaxTemp", dayMaxTemp }, { "dayMinPump", dayMinPump },
                     { "pausedUntil", paused && pauseUntilWall.HasValue ? Json.Iso(pauseUntilWall.Value) : null },

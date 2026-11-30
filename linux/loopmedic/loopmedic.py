@@ -1382,7 +1382,14 @@ class Mail:
         if problem:
             self.log(f"Mail: mail.json - {problem}. Keeping the previous mail settings.")
             return
-        self._set(s, f"Email alerts on: to {s['to']} via {s['server']}:{port} ({s['security']}).")
+        no_login = ""
+        if s["security"] == "none" and s["user"]:
+            # A username/password over a plain connection would travel unencrypted: never sent. A local relay that
+            # needs no login still works; anything else should use port 587 with "Security": "starttls".
+            s["user"], s["password"] = "", ""
+            no_login = (' Username and password NOT sent: "Security" is "none" (no encryption) - use port 587 with '
+                        '"starttls" if your server needs a login.')
+        self._set(s, f"Email alerts on: to {s['to']} via {s['server']}:{port} ({s['security']})." + no_login)
 
     @staticmethod
     def _send_now(s, subject, body):
@@ -1576,6 +1583,7 @@ def main(argv=None):
     ap.add_argument("--duration", type=int, default=0)
     ap.add_argument("--simulate-stall", type=int, default=0, help="freeze one check for N extra seconds (tests the Stalled log line)")
     ap.add_argument("--np-clear-seconds", type=int, default=120, help="healthy this long before 'Protecting again' (tests)")
+    ap.add_argument("--stuck-seconds", type=int, default=600, help="a reading unchanged this long (pump: 3x) counts as stuck (tests)")
     ap.add_argument("--simulate-loop-error-after", type=int, default=0, help="tests: every check fails after S seconds")
     ap.add_argument("--simulate-sleep", type=int, default=0, help="pretend the PC slept N seconds (tests the after-wake reset)")
     ap.add_argument("--simulate-sleep-at", type=int, default=10, help="when --simulate-sleep happens (seconds after start)")
@@ -1922,6 +1930,9 @@ def main(argv=None):
     started = time.monotonic()
     pump_bad_since = hot_since = pump_null_since = temp_null_since = pump_slow_since = never_spun_since = None
     light_hot_since, light_hot_logged = None, False
+    stuck_temp_val = stuck_temp_since = stuck_load_min = stuck_load_max = None
+    stuck_rpm_val = stuck_rpm_since = None
+    pump_stuck_logged = False
     never_spun_held = False   # the guard stopped a never-spun trip this boot
     pump_ever_ok = pump_slow_reported = False
     # "The pump has spun this boot" survives a service restart (crash, hang, update): pump-seen.json, keyed on the
@@ -2319,6 +2330,38 @@ def main(argv=None):
                 if light_hot_logged:
                     log(f"Note cleared: CPU {fmt(temp)} C at {fmt(load)}% load.")
                 light_hot_since, light_hot_logged = None, False
+            # Stuck sensors (never a trip). CPU temperature: exactly the same value for --stuck-seconds while the CPU
+            # load swung by 30+ points - a working sensor would have moved - is a DEGRADED warning. (Only "the same
+            # value" isn't enough: whole-degree sensors can sit still at idle.) Pump: exactly the same rpm for 3x as
+            # long is a quiet note only - some coolers report a fixed value.
+            if temp is not None:
+                if stuck_temp_val is None or temp != stuck_temp_val:
+                    stuck_temp_val, stuck_temp_since, stuck_load_min, stuck_load_max = temp, mono, load, load
+                elif load is not None:
+                    stuck_load_min = load if stuck_load_min is None else min(stuck_load_min, load)
+                    stuck_load_max = load if stuck_load_max is None else max(stuck_load_max, load)
+                if (mono - stuck_temp_since >= a.stuck_seconds and stuck_load_min is not None
+                        and stuck_load_max - stuck_load_min >= 30):
+                    degraded.append(f"CPU temperature has read exactly {temp:g} C for {int((mono - stuck_temp_since) / 60)} min although the CPU load changed - "
+                                    "the sensor may be stuck. The CPU trip relies on it: restart the PC, and check the sensor if it stays like this.")
+            else:
+                stuck_temp_val = None
+            pump_stuck_note = None
+            if (pump or simulating) and rpm is not None and rpm > pump_stopped:
+                if stuck_rpm_val is None or rpm != stuck_rpm_val:
+                    if pump_stuck_logged:
+                        log(f"{Pw} reading is changing again ({fmt(rpm)} rpm).")
+                    stuck_rpm_val, stuck_rpm_since, pump_stuck_logged = rpm, mono, False
+                elif mono - stuck_rpm_since >= 3 * a.stuck_seconds:
+                    pump_stuck_note = (f"{Pw} has read exactly {fmt(rpm)} rpm for {int((mono - stuck_rpm_since) / 60)} min. Normal for "
+                                       f"coolers that report a fixed value; otherwise the reading may be stuck (a stuck reading "
+                                       f"would hide a stopped {pw}).")
+                    if not pump_stuck_logged:
+                        pump_stuck_logged = True
+                        log(f"Note: {pump_stuck_note}")
+            else:
+                stuck_rpm_val, pump_stuck_logged = None, False
+            notes = [n for n in (light_hot_note, pump_stuck_note) if n]
             nothing_watched = (pump is None or (pump_null_since is not None and mono - pump_null_since >= 30)) and \
                 (cpu_temp is None or (temp_null_since is not None and mono - temp_null_since >= 30)) and \
                 (pump is not None or cpu_temp is not None)
@@ -2470,7 +2513,7 @@ def main(argv=None):
                 recorder.tick(trouble)
                 not_watching = any(("NOT watched" in d or "not responding" in d or "could NOT power off" in d or "self-test FAILED" in d)
                                    for d in degraded)
-                checkup.tick(gap, paused, not_watching, degraded + ([light_hot_note] if light_hot_note else []), temp, rpm,
+                checkup.tick(gap, paused, not_watching, degraded + notes, temp, rpm,
                              pump_ever_ok and not trip)
                 checkup.maybe_save(mono)
             except Exception as e:  # noqa: BLE001
@@ -2505,7 +2548,7 @@ def main(argv=None):
                 "dryRun": bool(a.dry_run),
                 "coolerType": "air" if air else "aio",
                 "degraded": degraded,
-                "notes": [light_hot_note] if light_hot_note else [],
+                "notes": notes,
                 "pumpRpm": rpm,
                 "cpuTemp": temp,
                 "cpuName": cpu_now,
