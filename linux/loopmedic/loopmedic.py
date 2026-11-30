@@ -56,7 +56,7 @@ import time
 from datetime import datetime, timedelta
 from email.message import EmailMessage
 
-VERSION = "2.4.1"
+VERSION = "2.4.2"
 GPU_CHIPS = {"amdgpu", "radeon", "nouveau", "nvidia", "i915", "xe"}
 CPU_CHIPS = ("k10temp", "zenpower", "coretemp")
 TIMER_UNIT = "loopmedic-poweroff"

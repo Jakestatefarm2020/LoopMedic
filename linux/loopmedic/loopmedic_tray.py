@@ -124,39 +124,42 @@ class Bridge(QObject):
 # graph colour and the pump bar, Accent2 = the other fan bars. STATUS colours never change with the theme, so the
 # state is readable at a glance: green ARMED / Live, amber warnings, red alarms, blue tests, grey paused.
 THEMES = {
-    # name: (Bg, Card, Hot, Line, Text, Dim, Accent, Accent2, -, -, Link, -, -)   (the - slots are ignored)
-    "Stealth": ((28, 28, 33), (38, 38, 45), (58, 58, 68), (55, 55, 64), (236, 236, 240), (150, 150, 160),
-                (76, 194, 107), (76, 154, 255), (240, 168, 48), (229, 72, 77), (122, 176, 255), (138, 143, 152), (90, 90, 98)),
-    "Atomic": ((13, 21, 43), (22, 35, 68), (34, 52, 96), (40, 58, 100), (236, 242, 255), (146, 163, 200),
-               (255, 214, 10), (150, 162, 190), (255, 138, 40), (255, 70, 85), (255, 214, 10), (140, 150, 170), (85, 95, 115)),
-    "Dark Side": ((18, 10, 24), (33, 19, 44), (50, 30, 66), (62, 38, 80), (246, 236, 252), (176, 152, 190),
-                  (84, 150, 255), (255, 77, 196), (255, 170, 50), (255, 59, 59), (255, 128, 214), (150, 140, 160), (95, 85, 105)),
-    "Neon Dark": ((18, 10, 24), (33, 19, 44), (50, 30, 66), (62, 38, 80), (246, 236, 252), (176, 152, 190),
-                  (255, 77, 196), (168, 150, 182), (255, 170, 50), (255, 59, 59), (255, 128, 214), (150, 140, 160), (95, 85, 105)),
-    "Neon Light": ((253, 247, 252), (246, 232, 246), (236, 214, 238), (230, 210, 232), (48, 18, 62), (124, 98, 140),
-                   (214, 0, 128), (255, 122, 0), (196, 118, 0), (206, 32, 48), (196, 0, 120), (118, 128, 144), (160, 168, 180)),
-    "Ice": ((247, 250, 255), (230, 239, 250), (214, 228, 246), (204, 217, 235), (16, 48, 96), (88, 112, 148),
-            (22, 112, 224), (70, 160, 240), (196, 118, 0), (206, 32, 48), (0, 96, 200), (118, 128, 144), (160, 168, 180)),
+    # name: (Bg, Card, Hot, CardAlt, Line, Text, Dim, Accent, Accent2, Link, Dark)
+    "Carbon": ((10, 11, 13), (20, 22, 26), (30, 33, 39), (15, 17, 21), (36, 40, 48), (234, 237, 242), (122, 130, 145),
+               (212, 219, 230), (116, 126, 144), (176, 185, 200), True),
+    "Stealth": ((9, 11, 12), (18, 22, 25), (27, 34, 38), (14, 17, 20), (33, 41, 46), (229, 236, 234), (118, 133, 136),
+                (52, 199, 123), (155, 126, 222), (155, 126, 222), True),
+    "Atomic": ((10, 20, 38), (18, 34, 64), (26, 48, 88), (14, 27, 51), (34, 60, 108), (238, 243, 252), (142, 164, 204),
+               (245, 197, 49), (157, 180, 216), (247, 209, 86), True),
+    "Dark Side": ((11, 8, 14), (22, 16, 26), (33, 24, 40), (17, 12, 21), (44, 32, 52), (243, 237, 245), (146, 132, 156),
+                  (237, 85, 146), (126, 151, 201), (244, 122, 172), True),
+    "Neon Dark": ((7, 10, 23), (14, 20, 41), (22, 31, 62), (10, 15, 32), (30, 42, 82), (238, 243, 255), (130, 145, 186),
+                  (26, 228, 255), (255, 71, 194), (94, 236, 255), True),
+    "Neon Light": ((248, 249, 252), (236, 239, 248), (224, 228, 242), (242, 244, 250), (210, 216, 235), (22, 26, 46), (94, 104, 138),
+                   (56, 72, 245), (219, 36, 118), (45, 60, 220), False),
+    "Ice": ((241, 248, 253), (224, 239, 249), (208, 229, 245), (232, 243, 251), (190, 219, 238), (12, 34, 52), (68, 102, 128),
+            (0, 145, 194), (38, 102, 235), (0, 126, 174), False),
 }
-CPU_ACCENT = {"Neon Dark": (0, 229, 255), "Neon Light": (124, 58, 237)}   # the Neon themes give the CPU its own colour
 THEME_FILE = os.path.join(os.path.expanduser("~"), ".config", "loopmedic", "theme.txt")   # per user
 
 
 class T:
-    name = "Stealth"
+    name = "Carbon"
+    Dark = True
     Green, Amber, Red, Blue = QColor(76, 194, 107), QColor(240, 168, 48), QColor(229, 72, 77), QColor(76, 154, 255)
     Grey, Off = QColor(138, 143, 152), QColor(90, 90, 98)
 
     @staticmethod
     def apply(name):
         if name not in THEMES:
-            name = "Stealth"
-        c = [QColor(*x) for x in THEMES[name]]
-        T.Bg, T.Card, T.Hot, T.Line, T.Text, T.Dim, T.Accent, T.Accent2, T.Link = c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[10]
-        T.CpuAccent = QColor(*CPU_ACCENT[name]) if name in CPU_ACCENT else T.Accent
+            name = "Carbon"
+        v = THEMES[name]
+        T.Bg, T.Card, T.Hot, T.CardAlt, T.Line, T.Text, T.Dim, T.Accent, T.Accent2, T.Link = [QColor(*x) for x in v[:10]]
+        T.Dark = v[10]
+        T.CpuAccent = T.Accent   # all themes: Pump = CPU = Pump Fan (primary accent)
         T.name = name
         # Long warning lines: the same amber, a shade deeper on the light themes so the words stay readable.
-        T.WarnText = QColor(178, 110, 0) if name in ("Ice", "Neon Light") else T.Amber
+        T.WarnText = T.Amber if T.Dark else QColor(174, 102, 0)
 
     @staticmethod
     def load():
@@ -164,7 +167,7 @@ class T:
             with open(THEME_FILE, encoding="utf-8") as f:
                 return f.read().strip()
         except OSError:
-            return "Stealth"
+            return "Carbon"
 
     @staticmethod
     def save():
@@ -527,26 +530,30 @@ class Panel(QWidget, Clickable):
             y = self.draw_gpu(g, y, pad, W, gpu, fSmall)
 
         g.setFont(fSmall)
-        g.setPen(T.Dim)
+        g.setPen(QPen(T.Line, 1))
+        g.drawLine(QPointF(pad, y), QPointF(W - pad, y))
+        y += 8
+        g.setFont(fSmall)
         asc = QFontMetricsF(fSmall).ascent()
+        lw = 45
         if st.pump_stopped is not None:     # v2.2+: trips only on a stopped pump; slow = warning
-            trips = f"Trips: {st.cooler} stopped (≤ {fmt_n(st.pump_stopped)} rpm)" + (f"  ·  CPU ≥ {st.cpu_max:.0f} °C" if st.cpu_max else "")
-            warns = f"Warns: {st.cooler} < {fmt_n(st.pump_min or 0)} rpm"
-            if st.cpu_temp is not None and st.cpu_max:
-                warns += f"  ·  {max(0, st.cpu_max - st.cpu_temp):.0f}° headroom"
-            g.drawText(QPointF(pad, y + asc), trips)
+            self.draw_spec(g, pad, y + asc, lw, fSmall, "Trips:", f"{st.cooler_title} ", f"≤ {fmt_n(st.pump_stopped)} rpm",
+                           "  ·  CPU ", f"≥ {st.cpu_max:.0f} °C" if st.cpu_max else "trip off")
             y += 18
-            g.drawText(QPointF(pad, y + asc), warns)
+            head = f"{max(0, st.cpu_max - st.cpu_temp):.0f}° headroom" if st.cpu_temp is not None and st.cpu_max else ""
+            self.draw_spec(g, pad, y + asc, lw, fSmall, "Warns:", f"{st.cooler_title} ", f"< {fmt_n(st.pump_min or 0)} rpm",
+                           "  ·  CPU " if head else "", head)
             y += 18
         else:
-            trips = f"Trips at < {fmt_n(st.pump_min or 0)} rpm" + (f"  ·  ≥ {st.cpu_max:.0f} °C" if st.cpu_max else "  ·  CPU trip off")
-            if st.cpu_temp is not None and st.cpu_max:
-                trips += f"  ·  {max(0, st.cpu_max - st.cpu_temp):.0f}° headroom"
-            g.drawText(QPointF(pad, y + asc), trips)
+            self.draw_spec(g, pad, y + asc, lw, fSmall, "Trips:", f"{st.cooler_title} ", f"< {fmt_n(st.pump_min or 0)} rpm",
+                           "  ·  CPU ", f"≥ {st.cpu_max:.0f} °C" if st.cpu_max else "trip off")
             y += 18
-        today = "Today: CPU peak " + (f"{st.day_max_temp:.0f} °C" if st.day_max_temp is not None else "—") + \
-                f"  ·  {st.cooler} min " + (f"{fmt_n(st.day_min_pump)} rpm" if st.day_min_pump is not None else "—")
-        g.drawText(QPointF(pad, y + asc), today)
+            if st.cpu_temp is not None and st.cpu_max:
+                self.draw_spec(g, pad, y + asc, lw, fSmall, "Warns:", "CPU ", f"{max(0, st.cpu_max - st.cpu_temp):.0f}° headroom", "", "")
+                y += 18
+        self.draw_spec(g, pad, y + asc, lw, fSmall, "Today:", f"{st.cooler_title} ",
+                       f"min {fmt_n(st.day_min_pump)} rpm" if st.day_min_pump is not None else "—",
+                       "  ·  CPU ", f"peak {st.day_max_temp:.0f} °C" if st.day_max_temp is not None else "—")
         y += 18
         if st.selftest_at:
             g.setPen(T.Dim if st.selftest_ok else T.WarnText)
@@ -587,21 +594,29 @@ class Panel(QWidget, Clickable):
         g.setFont(fTiny)
         g.setPen(T.Dim)
         g.drawText(QPointF(pad, y + QFontMetricsF(fTiny).ascent()), "FANS")
+        g.drawText(QPointF(W - pad - text_w(fTiny, "RPM"), y + QFontMetricsF(fTiny).ascent()), "RPM")
         y += 18
         live = [f for f in st.fans if f["rpm"] and f["rpm"] > 0]
         top = max([f["rpm"] for f in live] + [1])
+        track = QColor(T.Hot.red(), T.Hot.green(), T.Hot.blue(), 230) if T.Dark else QColor(T.Line.red(), T.Line.green(), T.Line.blue(), 178)
         g.setFont(fSmall)
+        fm_small = QFontMetricsF(fSmall)
         for f in live:
+            fc = T.Accent if f["pump"] else T.Accent2
+            g.setBrush(fc)
+            g.setPen(Qt.NoPen)
+            g.drawEllipse(QRectF(pad, y + (fm_small.height() - 5) / 2, 5, 5))
             g.setPen(T.Accent if f["pump"] else T.Text)
-            g.drawText(QPointF(pad, y + asc), f["name"] + (f"  · {st.cooler_title}" if f["pump"] else ""))
+            name = f["name"] + (f"  · {st.cooler_title}" if f["pump"] else "")
+            g.drawText(QPointF(pad + 11, y + asc), fm_small.elidedText(name, Qt.ElideRight, 108))
             r = fmt_n(f["rpm"]) + " rpm"
             g.setPen(T.Text)
             g.drawText(QPointF(W - pad - text_w(fSmall, r), y + asc), r)
-            bar = QRectF(pad + 120, y + 7, W - pad * 2 - 120 - 80, 5)
-            g.fillPath(rounded(bar, 2.5), T.Card)
+            bar = QRectF(pad + 124, y + (fm_small.height() - 3) / 2, W - pad * 2 - 124 - 74, 3)
+            g.fillPath(rounded(bar, 1.5), track)
             fw = bar.width() * f["rpm"] / top
-            if fw > 5:
-                g.fillPath(rounded(QRectF(bar.x(), bar.y(), fw, bar.height()), 2.5), T.Accent if f["pump"] else T.Accent2)
+            if fw > 3:
+                g.fillPath(rounded(QRectF(bar.x(), bar.y(), fw, bar.height()), 1.5), fc)
             y += 22
         g.setPen(T.Dim)
         # empty headers (0 rpm) aren't listed; say so only if nothing at all is spinning
@@ -680,9 +695,29 @@ class Panel(QWidget, Clickable):
             return T.Amber
         return T.CpuAccent
 
+    @staticmethod
+    def draw_spec(g, x, base, lw, f, label, k1, v1, k2, v2):
+        g.setFont(f)
+        g.setPen(T.Dim)
+        g.drawText(QPointF(x, base), label)
+        cx = x + lw
+        for txt, col in ((k1, T.Dim), (v1, T.Text), (k2, T.Dim), (v2, T.Text)):
+            if not txt:
+                continue
+            g.setPen(col)
+            g.drawText(QPointF(cx, base), txt)
+            cx += text_w(f, txt)
+
     def draw_metric(self, g, y, pad, W, label, value, unit, c, hist, floor, fBig, fMid, fSmall):
         card = QRectF(pad, y, W - pad * 2, 56)
-        g.fillPath(rounded(card, 8), T.Card)
+        cp = rounded(card, 6)
+        g.fillPath(cp, T.Card)
+        g.save()
+        g.setClipPath(cp)
+        g.fillRect(QRectF(card.x(), card.y(), 3, card.height()), c)
+        g.restore()
+        g.setPen(QPen(T.Line, 1))
+        g.drawPath(cp)
         g.setFont(fSmall)
         g.setPen(T.Dim)
         g.drawText(QPointF(card.x() + 12, card.y() + 6 + QFontMetricsF(fSmall).ascent()), label)
@@ -709,40 +744,52 @@ class Panel(QWidget, Clickable):
 
     def draw_gpu(self, g, y, pad, W, r, fSmall):
         """Graphics card, view only: one short card under the CPU (theme's other-fans colour, never a status colour)."""
-        card = QRectF(pad, y, W - pad * 2, 45)
-        g.fillPath(rounded(card, 8), T.Card)
+        card = QRectF(pad, y, W - pad * 2, 46)
+        cp = rounded(card, 6)
+        g.fillPath(cp, T.Card)
+        g.save()
+        g.setClipPath(cp)
+        g.fillRect(QRectF(card.x(), card.y(), 3, card.height()), T.Accent2)
+        g.restore()
+        g.setPen(QPen(T.Line, 1))
+        g.drawPath(cp)
         x = card.x() + 12
-        spark = QRectF(card.right() - 12 - 64, card.y() + 10.5, 64, 24)
+        spark = QRectF(card.right() - 12 - 64, card.y() + 11, 64, 24)
         asc = QFontMetricsF(fSmall).ascent()
         g.setFont(fSmall)
         g.setPen(T.Dim)
-        g.drawText(QPointF(x, card.y() + 7 + asc), "GPU")
-        fVal = font(15, True)
-        core = f"{r['core']:.0f} °C"
+        title = f"GPU  ·  {r['model']}" if r.get("model") else "GPU"
+        g.drawText(QPointF(x, card.y() + 5 + asc), QFontMetricsF(fSmall).elidedText(title, Qt.ElideRight, max(0.0, spark.x() - x - 6)))
+        fVal = font(15.5, True)
+        fUnit = font(11)
+        num = f"{r['core']:.0f}"
+        base = card.y() + 21 + QFontMetricsF(fVal).ascent()
         g.setFont(fVal)
         g.setPen(T.Accent2)
-        g.drawText(QPointF(x + 30, card.y() + 3 + QFontMetricsF(fVal).ascent()), core)
+        g.drawText(QPointF(x, base), num)
+        num_w = text_w(fVal, num)
+        g.setFont(fUnit)
+        g.setPen(T.Dim)
+        g.drawText(QPointF(x + num_w + 3, base), "°C")
         parts = []
         if r.get("hot") is not None:
             parts.append(f"Hot {r['hot']:.0f}°")
         if r.get("fan") is not None:
             parts.append("fan off" if r["fan"] <= 0 and r["core"] < 60 else f"{r['fan']:,.0f} rpm")
-        dx = x + 30 + text_w(fVal, core) + 6
+        dx = x + num_w + text_w(fUnit, "°C") + 9
         g.setFont(fSmall)
         g.setPen(T.Dim)
-        g.drawText(QPointF(dx, card.y() + 7 + asc), QFontMetricsF(fSmall).elidedText("  ·  ".join(parts), Qt.ElideRight, max(0.0, spark.x() - dx - 6)))
-        if r.get("model"):
-            fModel = font(9.5)
-            g.setFont(fModel)
-            g.drawText(QPointF(x, card.y() + 27 + QFontMetricsF(fModel).ascent()),
-                       QFontMetricsF(fModel).elidedText(r["model"], Qt.ElideRight, spark.x() - x - 6))
+        g.drawText(QPointF(dx, base), QFontMetricsF(fSmall).elidedText("  ·  ".join(parts), Qt.ElideRight, max(0.0, spark.x() - dx - 6)))
         sparkline(g, spark, self.app.gpu_hist, T.Accent2, 1)
         return y + card.height() + 8
 
     def button(self, g, r, text, cb, f, accent):
         self.buttons.append((r, text, cb))
         hot = self.hover == text
-        g.fillPath(rounded(r, 6), T.Accent if accent else (T.Hot if hot else T.Card))
+        p = rounded(r, 6)
+        g.fillPath(p, T.Accent if accent else (T.Hot if hot else T.CardAlt))
+        g.setPen(QPen(T.Accent if accent else T.Line, 1))
+        g.drawPath(p)
         g.setFont(f)
         g.setPen(T.on(T.Accent) if accent else T.Text)
         g.drawText(r, Qt.AlignCenter, text)

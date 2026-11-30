@@ -191,10 +191,11 @@ under the ^ arrow - drag it onto the taskbar to keep it visible).
   Right-click  the same actions, plus:
                  - Last power-off log, Last checkup
                  - Show graphics card (off by default on laptops)
-                 - Themes: Stealth (default, dark), Atomic (navy and
-                   yellow), Dark Side (blue and pink), Neon Dark (magenta
-                   and cyan), Neon Light (magenta, violet and orange
-                   on white), Ice (white).
+                 - Themes: Carbon (default, monochrome silver), Stealth
+                   (emerald and violet), Atomic (navy and hazard gold),
+                   Dark Side (rose-magenta and steel), Neon Dark
+                   (cyan and magenta), Neon Light (cobalt and berry
+                   on white), Ice (blue-teal and sapphire on white).
                    Status colours never change: green ARMED / Live,
                    orange warnings, red alarms.
                  - Relearn normal pump speed (only with the early

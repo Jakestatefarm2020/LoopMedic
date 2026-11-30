@@ -2,6 +2,21 @@
 
 LoopMedic for Linux. The Windows version (../windows) keeps the same version numbers and rules.
 
+## 2.4.2 — 2026-11-30
+
+Tray panel redesign and seven refreshed themes.
+
+- **New tray layout.** Sensor cards now have left-rail accent bars, subtle borders, and area-tinted
+  sparklines. The GPU row puts the model name up beside "GPU" so the temperature reading stays clean,
+  and the Trips / Warns / Today lines are aligned in columns with highlighted values. Fan bars are
+  slimmer with matching dot indicators, and the action buttons use crisp outlined styling.
+- **Seven themes.** Added **Carbon** (the new default — matte monochrome silver & pewter) alongside
+  refreshed palettes for **Stealth** (emerald & violet), **Atomic** (vault navy & hazard gold),
+  **Dark Side** (rose-magenta & steel), **Neon Dark** (electric cyan & magenta), **Neon Light**
+  (cobalt & berry on white), and **Ice** (blue-teal & sapphire on white). Across every theme, Pump,
+  CPU, and the Pump fan share the primary accent while the GPU and case fans share the secondary
+  accent. Status colours (green, amber, red, blue, grey) stay unchanged.
+
 ## 2.4.1 — 2026-11-30
 
 Safety and security fixes from an independent review. **Please read if you use email alerts:** with

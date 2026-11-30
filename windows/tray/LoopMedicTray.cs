@@ -27,7 +27,7 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyCompany("Jake")]
 [assembly: System.Reflection.AssemblyProduct("LoopMedic")]
 [assembly: System.Reflection.AssemblyCopyright("(c) 2026 Jake")]
-[assembly: System.Reflection.AssemblyVersion("2.4.1.0")]
+[assembly: System.Reflection.AssemblyVersion("2.4.2.0")]
 
 namespace LoopMedicTray
 {
@@ -207,10 +207,10 @@ namespace LoopMedicTray
     // state is readable at a glance: green ARMED / Live, amber warnings, red alarms, blue tests, grey paused.
     static class Theme
     {
-        public static readonly string[] Names = { "Stealth", "Atomic", "Dark Side", "Neon Dark", "Neon Light", "Ice" };
-        public static string Name = "Stealth";
+        public static readonly string[] Names = { "Carbon", "Stealth", "Atomic", "Dark Side", "Neon Dark", "Neon Light", "Ice" };
+        public static string Name = "Carbon";
         public static bool Dark = true;
-        public static Color Bg, Card, CardHot, Line, Text, Dim, Accent, Accent2, CpuAccent, Link, WarnText, UpdateBtn;
+        public static Color Bg, Card, CardHot, CardAlt, Line, Text, Dim, Accent, Accent2, CpuAccent, Link, WarnText, UpdateBtn;
         public static readonly Color Green = Color.FromArgb(76, 194, 107), Amber = Color.FromArgb(240, 168, 48),
                                      Red = Color.FromArgb(229, 72, 77), Blue = Color.FromArgb(76, 154, 255),
                                      Grey = Color.FromArgb(138, 143, 152), Off = Color.FromArgb(90, 90, 98);
@@ -223,50 +223,56 @@ namespace LoopMedicTray
         {
             switch (name)
             {
-                case "Atomic":       // deep navy + yellow: pump/CPU readings, graphs and the pump bar; other fans grey
-                    Bg = C(13, 21, 43); Card = C(22, 35, 68); CardHot = C(34, 52, 96); Line = C(40, 58, 100);
-                    Text = C(236, 242, 255); Dim = C(146, 163, 200);
-                    Accent = C(255, 214, 10); Accent2 = C(150, 162, 190);
-                    Link = C(255, 214, 10); Dark = true;
+                case "Stealth":      // Shadow Emerald & Violet: void-black base, emerald Pump/CPU, muted violet GPU/fans
+                    Bg = C(9, 11, 12); Card = C(18, 22, 25); CardAlt = C(14, 17, 20); CardHot = C(27, 34, 38); Line = C(33, 41, 46);
+                    Text = C(229, 236, 234); Dim = C(118, 133, 136);
+                    Accent = C(52, 199, 123); Accent2 = C(155, 126, 222);
+                    Link = C(155, 126, 222); Dark = true;
                     break;
-                case "Dark Side":    // near-black purple, blue + pink/magenta
-                    Bg = C(18, 10, 24); Card = C(33, 19, 44); CardHot = C(50, 30, 66); Line = C(62, 38, 80);
-                    Text = C(246, 236, 252); Dim = C(176, 152, 190);
-                    Accent = C(84, 150, 255); Accent2 = C(255, 77, 196);
-                    Link = C(255, 128, 214); Dark = true;
+                case "Atomic":       // Vault cobalt-navy, hazard yellow-gold Pump/CPU, brushed steel GPU/fans
+                    Bg = C(10, 20, 38); Card = C(18, 34, 64); CardAlt = C(14, 27, 51); CardHot = C(26, 48, 88); Line = C(34, 60, 108);
+                    Text = C(238, 243, 252); Dim = C(142, 164, 204);
+                    Accent = C(245, 197, 49); Accent2 = C(157, 180, 216);
+                    Link = C(247, 209, 86); Dark = true;
                     break;
-                case "Neon Dark":    // near-black purple: hot magenta pump, neon cyan CPU; other fans grey
-                    Bg = C(18, 10, 24); Card = C(33, 19, 44); CardHot = C(50, 30, 66); Line = C(62, 38, 80);
-                    Text = C(246, 236, 252); Dim = C(176, 152, 190);
-                    Accent = C(255, 77, 196); Accent2 = C(168, 150, 182); CpuAccent = C(0, 229, 255);   // + neon cyan CPU
-                    Link = C(255, 128, 214); Dark = true;
+                case "Dark Side":    // Void obsidian, eclipse rose-magenta Pump/CPU, cold imperial steel GPU/fans
+                    Bg = C(11, 8, 14); Card = C(22, 16, 26); CardAlt = C(17, 12, 21); CardHot = C(33, 24, 40); Line = C(44, 32, 52);
+                    Text = C(243, 237, 245); Dim = C(146, 132, 156);
+                    Accent = C(237, 85, 146); Accent2 = C(126, 151, 201);
+                    Link = C(244, 122, 172); Dark = true;
                     break;
-                case "Neon Light":   // soft lilac white: magenta pump, electric violet CPU, neon orange for the other fans
-                    Bg = C(253, 247, 252); Card = C(246, 232, 246); CardHot = C(236, 214, 238); Line = C(230, 210, 232);
-                    Text = C(48, 18, 62); Dim = C(124, 98, 140);
-                    Accent = C(214, 0, 128); Accent2 = C(255, 122, 0); CpuAccent = C(124, 58, 237);
-                    Link = C(196, 0, 120); Dark = false;
+                case "Neon Dark":    // Cyber midnight cobalt, laser electric-cyan Pump/CPU, hot neon-magenta GPU/fans
+                    Bg = C(7, 10, 23); Card = C(14, 20, 41); CardAlt = C(10, 15, 32); CardHot = C(22, 31, 62); Line = C(30, 42, 82);
+                    Text = C(238, 243, 255); Dim = C(130, 145, 186);
+                    Accent = C(26, 228, 255); Accent2 = C(255, 71, 194);
+                    Link = C(94, 236, 255); Dark = true;
                     break;
-                case "Ice":          // white, blue graphs and text
-                    Bg = C(247, 250, 255); Card = C(230, 239, 250); CardHot = C(214, 228, 246); Line = C(204, 217, 235);
-                    Text = C(16, 48, 96); Dim = C(88, 112, 148);
-                    Accent = C(22, 112, 224); Accent2 = C(70, 160, 240);
-                    Link = C(0, 96, 200); Dark = false;
+                case "Neon Light":   // Daylight cool-alabaster, electric cobalt-indigo Pump/CPU, neon berry-pink GPU/fans
+                    Bg = C(248, 249, 252); Card = C(236, 239, 248); CardAlt = C(242, 244, 250); CardHot = C(224, 228, 242); Line = C(210, 216, 235);
+                    Text = C(22, 26, 46); Dim = C(94, 104, 138);
+                    Accent = C(56, 72, 245); Accent2 = C(219, 36, 118);
+                    Link = C(45, 60, 220); Dark = false;
                     break;
-                default:             // Stealth: the original dark look
-                    name = "Stealth";
-                    Bg = C(28, 28, 33); Card = C(38, 38, 45); CardHot = C(58, 58, 68); Line = C(55, 55, 64);
-                    Text = C(236, 236, 240); Dim = C(150, 150, 160);
-                    Accent = C(76, 194, 107); Accent2 = C(76, 154, 255);
-                    Link = C(122, 176, 255); Dark = true;
+                case "Ice":          // Frosted ice-white, bright electric blue-teal Pump/CPU, glacier sapphire GPU/fans
+                    Bg = C(241, 248, 253); Card = C(224, 239, 249); CardAlt = C(232, 243, 251); CardHot = C(208, 229, 245); Line = C(190, 219, 238);
+                    Text = C(12, 34, 52); Dim = C(68, 102, 128);
+                    Accent = C(0, 145, 194); Accent2 = C(38, 102, 235);
+                    Link = C(0, 126, 174); Dark = false;
+                    break;
+                default:             // Carbon: matte monochrome carbon, brushed silver telemetry, dark pewter fans
+                    name = "Carbon";
+                    Bg = C(10, 11, 13); Card = C(20, 22, 26); CardAlt = C(15, 17, 21); CardHot = C(30, 33, 39); Line = C(36, 40, 48);
+                    Text = C(234, 237, 242); Dim = C(122, 130, 145);
+                    Accent = C(212, 219, 230); Accent2 = C(116, 126, 144);
+                    Link = C(176, 185, 200); Dark = true;
                     break;
             }
-            if (name != "Neon Dark" && name != "Neon Light") CpuAccent = Accent;   // the Neon themes give the CPU its own colour
+            CpuAccent = Accent;   // all themes: Pump = CPU = Pump Fan (primary accent)
             Name = name;
-            // "Update now" button: the theme's main colour where the other fans are grey, else the second colour.
-            UpdateBtn = name == "Atomic" || name.StartsWith("Neon") ? Accent : Accent2;
-            // Long warning lines: the same amber, a shade deeper on the white theme so the words stay readable.
-            WarnText = Dark ? Amber : Color.FromArgb(178, 110, 0);
+            // "Update now" button: the theme's main colour where the other fans are muted, else the second colour.
+            UpdateBtn = name == "Carbon" || name == "Atomic" || name == "Dark Side" ? Accent : Accent2;
+            // Long warning lines: the same amber, a shade deeper on the light themes so the words stay readable.
+            WarnText = Dark ? Amber : Color.FromArgb(174, 102, 0);
         }
 
         // Text that reads on top of a coloured button: black on light colours, white on dark ones.
@@ -274,7 +280,7 @@ namespace LoopMedicTray
 
         // The choice is per user (each Windows account can pick its own).
         static string SettingsFile { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LoopMedic", "theme.txt"); } }
-        static string Load() { try { return File.Exists(SettingsFile) ? File.ReadAllText(SettingsFile).Trim() : "Stealth"; } catch { return "Stealth"; } }
+        static string Load() { try { return File.Exists(SettingsFile) ? File.ReadAllText(SettingsFile).Trim() : "Carbon"; } catch { return "Carbon"; } }
         public static void Save() { try { Directory.CreateDirectory(Path.GetDirectoryName(SettingsFile)); File.WriteAllText(SettingsFile, Name); } catch { } }
 
         public static Color ForState(string s)
@@ -341,6 +347,13 @@ namespace LoopMedicTray
                 float y = r.Bottom - (float)((v[i] - min) / (max - min)) * r.Height;
                 pts[i] = new PointF(x, y);
             }
+            // area fill: 14% alpha gradient under the line
+            var area = new PointF[v.Count + 2];
+            area[0] = new PointF(pts[0].X, r.Bottom);
+            Array.Copy(pts, 0, area, 1, v.Count);
+            area[area.Length - 1] = new PointF(pts[pts.Length - 1].X, r.Bottom);
+            using (var brush = new SolidBrush(Color.FromArgb(36, c)))
+            using (var gp = new GraphicsPath()) { gp.AddPolygon(area); g.FillPath(brush, gp); }
             using (var pen = new Pen(c, 1.6f)) g.DrawLines(pen, pts);
         }
     }
@@ -1000,20 +1013,36 @@ namespace LoopMedicTray
                 var gpu = app.ShowGpu ? app.Gpu.Last : null;
                 if (gpu != null) DrawGpu(g, ref y, pad, W, gpu, fSmall, bDim);
 
-                // limits + today
-                string trips = (st.PumpStoppedRpm.HasValue ? "Trips: " + st.cooler + " stopped (≤ " + st.PumpStoppedRpm.Value.ToString("N0") + " rpm)" : "Trips: " + st.cooler + " < " + (st.PumpMinRpm ?? 0).ToString("N0") + " rpm") +
-                    (st.CpuMaxTemp.HasValue && st.CpuMaxTemp.Value > 0 ? "  ·  CPU ≥ " + st.CpuMaxTemp.Value.ToString("0") + " °C" : "  ·  CPU trip off");
-                g.DrawString(trips, fSmall, bDim, pad, y); y += 18 * S;
+                // limits + today (aligned label column, highlighted values)
+                using (var lp = new Pen(Theme.Line)) g.DrawLine(lp, pad, y, W - pad, y);
+                y += 8 * S;
+                float lw = 45 * S;
                 if (st.PumpStoppedRpm.HasValue)
                 {
-                    string warns = "Warns: " + st.cooler + " < " + (st.PumpMinRpm ?? 0).ToString("N0") + " rpm";
-                    if (st.CpuTemp.HasValue && st.CpuMaxTemp.HasValue && st.CpuMaxTemp.Value > 0)
-                        warns += "  ·  " + Math.Max(0, st.CpuMaxTemp.Value - st.CpuTemp.Value).ToString("0") + "° headroom";
-                    g.DrawString(warns, fSmall, bDim, pad, y); y += 18 * S;
+                    DrawSpec(g, pad, y, lw, W - pad, fSmall, bDim, bText, "Trips:", st.Cooler + " ", "≤ " + st.PumpStoppedRpm.Value.ToString("N0") + " rpm",
+                        "  ·  CPU ", st.CpuMaxTemp.HasValue && st.CpuMaxTemp.Value > 0 ? "≥ " + st.CpuMaxTemp.Value.ToString("0") + " °C" : "trip off");
+                    y += 18 * S;
+                    string headVal = st.CpuTemp.HasValue && st.CpuMaxTemp.HasValue && st.CpuMaxTemp.Value > 0
+                        ? Math.Max(0, st.CpuMaxTemp.Value - st.CpuTemp.Value).ToString("0") + "° headroom" : null;
+                    DrawSpec(g, pad, y, lw, W - pad, fSmall, bDim, bText, "Warns:", st.Cooler + " ", "< " + (st.PumpMinRpm ?? 0).ToString("N0") + " rpm",
+                        headVal != null ? "  ·  CPU " : "", headVal ?? "");
+                    y += 18 * S;
                 }
-                string today = "Today: CPU peak " + (st.DayMaxTemp.HasValue ? st.DayMaxTemp.Value.ToString("0") + " °C" : "—") +
-                               "  ·  " + st.cooler + " min " + (st.DayMinPump.HasValue ? st.DayMinPump.Value.ToString("N0") + " rpm" : "—");
-                g.DrawString(today, fSmall, bDim, pad, y); y += 18 * S;
+                else
+                {
+                    DrawSpec(g, pad, y, lw, W - pad, fSmall, bDim, bText, "Trips:", st.Cooler + " ", "< " + (st.PumpMinRpm ?? 0).ToString("N0") + " rpm",
+                        "  ·  CPU ", st.CpuMaxTemp.HasValue && st.CpuMaxTemp.Value > 0 ? "≥ " + st.CpuMaxTemp.Value.ToString("0") + " °C" : "trip off");
+                    y += 18 * S;
+                    if (st.CpuTemp.HasValue && st.CpuMaxTemp.HasValue && st.CpuMaxTemp.Value > 0)
+                    {
+                        DrawSpec(g, pad, y, lw, W - pad, fSmall, bDim, bText, "Warns:", "CPU ", Math.Max(0, st.CpuMaxTemp.Value - st.CpuTemp.Value).ToString("0") + "° headroom", "", "");
+                        y += 18 * S;
+                    }
+                }
+                DrawSpec(g, pad, y, lw, W - pad, fSmall, bDim, bText, "Today:", st.Cooler + " ",
+                    st.DayMinPump.HasValue ? "min " + st.DayMinPump.Value.ToString("N0") + " rpm" : "—",
+                    "  ·  CPU ", st.DayMaxTemp.HasValue ? "peak " + st.DayMaxTemp.Value.ToString("0") + " °C" : "—");
+                y += 18 * S;
                 if (st.SelfTestAt.HasValue)
                 {
                     string stx = "Self-test: " + (st.SelfTestOk ? "OK" : "FAILED") + " (" + st.SelfTestAt.Value.ToString("MMM d") + ")";
@@ -1054,21 +1083,30 @@ namespace LoopMedicTray
                 // fans
                 using (var lp = new Pen(Theme.Line)) g.DrawLine(lp, pad, y, W - pad, y);
                 y += 8 * S;
-                g.DrawString("FANS", fTiny, bDim, pad, y); y += 18 * S;
+                g.DrawString("FANS", fTiny, bDim, pad, y);
+                var rpmH = g.MeasureString("RPM", fTiny);
+                g.DrawString("RPM", fTiny, bDim, W - pad - rpmH.Width, y);
+                y += 18 * S;
                 var live = st.Fans.Where(f => f.Rpm.HasValue && f.Rpm.Value > 0).ToList();
                 double maxRpm = Math.Max(1, live.Count > 0 ? live.Max(f => f.Rpm.Value) : 1);
+                Color trackCol = Theme.Dark ? Color.FromArgb(230, Theme.CardHot) : Color.FromArgb(178, Theme.Line);
                 foreach (var f in live)
                 {
+                    Color fc = f.IsPump ? Theme.Accent : Theme.Accent2;
+                    float dot = 5 * S, fh = g.MeasureString(f.Name, fSmall).Height;
+                    using (var db = new SolidBrush(fc)) g.FillEllipse(db, pad, y + (fh - dot) / 2, dot, dot);
                     string name = f.Name + (f.IsPump ? "  · " + st.Cooler : "");
-                    using (var nb = new SolidBrush(f.IsPump ? Theme.Accent : Theme.Text)) g.DrawString(name, fSmall, nb, pad, y);
+                    using (var nb = new SolidBrush(f.IsPump ? Theme.Accent : Theme.Text))
+                    using (var sf = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisCharacter })
+                        g.DrawString(name, fSmall, nb, new RectangleF(pad + 11 * S, y, 108 * S, fh), sf);
                     string r = f.Rpm.Value.ToString("N0") + " rpm";
                     var rs = g.MeasureString(r, fSmall);
                     g.DrawString(r, fSmall, bText, W - pad - rs.Width, y);
-                    var bar = new RectangleF(pad + 120 * S, y + 7 * S, W - pad * 2 - 120 * S - 80 * S, 5 * S);
-                    using (var bb = new SolidBrush(Theme.Card)) using (var bp = Theme.Rounded(bar, 2.5f * S)) g.FillPath(bb, bp);
+                    var bar = new RectangleF(pad + 124 * S, y + (fh - 3 * S) / 2, W - pad * 2 - 124 * S - 74 * S, 3 * S);
+                    using (var bb = new SolidBrush(trackCol)) using (var bp = Theme.Rounded(bar, 1.5f * S)) g.FillPath(bb, bp);
                     var fill = new RectangleF(bar.X, bar.Y, (float)(bar.Width * f.Rpm.Value / maxRpm), bar.Height);
-                    if (fill.Width > 5 * S)
-                        using (var fb = new SolidBrush(f.IsPump ? Theme.Accent : Theme.Accent2)) using (var fp = Theme.Rounded(fill, 2.5f * S)) g.FillPath(fb, fp);
+                    if (fill.Width > 3 * S)
+                        using (var fb = new SolidBrush(fc)) using (var fp = Theme.Rounded(fill, 1.5f * S)) g.FillPath(fb, fp);
                     y += 22 * S;
                 }
                 // empty headers (0 rpm) aren't listed; say so only if nothing at all is spinning
@@ -1138,11 +1176,34 @@ namespace LoopMedicTray
             return Theme.CpuAccent;
         }
 
+        static void DrawSpec(Graphics g, float x, float y, float lw, float right, Font f, Brush bDim, Brush bText,
+                             string label, string k1, string v1, string k2, string v2)
+        {
+            g.DrawString(label, f, bDim, x, y);
+            float cx = x + lw;
+            Action<string, Brush> put = (s, b) =>
+            {
+                if (string.IsNullOrEmpty(s) || cx >= right) return;
+                float w = g.MeasureString(s, f, 1000, StringFormat.GenericTypographic).Width;
+                g.DrawString(s, f, b, cx, y, StringFormat.GenericTypographic);
+                cx += w;
+            };
+            put(k1, bDim); put(v1, bText); put(k2, bDim); put(v2, bText);
+        }
+
         void DrawMetric(Graphics g, ref float y, float pad, float W, string label, string value, string unit, Color c,
                         List<double> hist, double floor, Font fBig, Font fMid, Font fSmall, Brush bDim)
         {
             var card = new RectangleF(pad, y, W - pad * 2, 56 * S);
-            using (var cb = new SolidBrush(Theme.Card)) using (var cp = Theme.Rounded(card, 8 * S)) g.FillPath(cb, cp);
+            using (var cp = Theme.Rounded(card, 6 * S))
+            {
+                using (var cb = new SolidBrush(Theme.Card)) g.FillPath(cb, cp);
+                var st = g.Save();
+                g.SetClip(cp);
+                using (var rb = new SolidBrush(c)) g.FillRectangle(rb, card.X, card.Y, 3 * S, card.Height);
+                g.Restore(st);
+                using (var lp = new Pen(Theme.Line)) g.DrawPath(lp, cp);
+            }
             g.DrawString(label, fSmall, bDim, card.X + 12 * S, card.Y + 6 * S);
             using (var vb = new SolidBrush(c)) g.DrawString(value, fBig, vb, card.X + 9 * S, card.Y + 19 * S);
             var vs = g.MeasureString(value, fBig);
@@ -1164,26 +1225,34 @@ namespace LoopMedicTray
         // graphics card, view only: one short card under the CPU (theme's other-fans colour, never a status colour)
         void DrawGpu(Graphics g, ref float y, float pad, float W, GpuReading r, Font fSmall, Brush bDim)
         {
-            var card = new RectangleF(pad, y, W - pad * 2, 45 * S);
-            using (var cb = new SolidBrush(Theme.Card)) using (var cp = Theme.Rounded(card, 8 * S)) g.FillPath(cb, cp);
-            float x = card.X + 12 * S;
-            var spark = new RectangleF(card.Right - 12 * S - 64 * S, card.Y + 10.5f * S, 64 * S, 24 * S);
-            using (var fVal = new Font("Segoe UI Semibold", 15f * S, GraphicsUnit.Pixel))
-            using (var fModel = new Font("Segoe UI", 9.5f * S, GraphicsUnit.Pixel))
-            using (var vb = new SolidBrush(Theme.Accent2))
+            var card = new RectangleF(pad, y, W - pad * 2, 46 * S);
+            using (var cp = Theme.Rounded(card, 6 * S))
             {
-                g.DrawString("GPU", fSmall, bDim, x, card.Y + 7 * S);
-                string core = r.Core.Value.ToString("0") + " °C";
-                g.DrawString(core, fVal, vb, x + 30 * S, card.Y + 3 * S);
+                using (var cb = new SolidBrush(Theme.Card)) g.FillPath(cb, cp);
+                var st = g.Save();
+                g.SetClip(cp);
+                using (var rb = new SolidBrush(Theme.Accent2)) g.FillRectangle(rb, card.X, card.Y, 3 * S, card.Height);
+                g.Restore(st);
+                using (var lp = new Pen(Theme.Line)) g.DrawPath(lp, cp);
+            }
+            float x = card.X + 12 * S;
+            var spark = new RectangleF(card.Right - 12 * S - 64 * S, card.Y + 11 * S, 64 * S, 24 * S);
+            using (var fVal = new Font("Segoe UI Semibold", 15.5f * S, GraphicsUnit.Pixel))
+            using (var fUnit = new Font("Segoe UI", 11f * S, GraphicsUnit.Pixel))
+            using (var vb = new SolidBrush(Theme.Accent2))
+            using (var sf = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisCharacter })
+            {
+                string title = !string.IsNullOrEmpty(r.Model) ? "GPU  ·  " + r.Model : "GPU";
+                g.DrawString(title, fSmall, bDim, new RectangleF(x, card.Y + 5 * S, Math.Max(0, spark.X - x - 6 * S), 15 * S), sf);
+                string num = r.Core.Value.ToString("0");
+                g.DrawString(num, fVal, vb, x - 1 * S, card.Y + 21 * S);
+                float numW = g.MeasureString(num, fVal).Width;
+                g.DrawString("°C", fUnit, bDim, x + numW - 3 * S, card.Y + 25 * S);
                 var parts = new List<string>();
                 if (r.Hot.HasValue) parts.Add("Hot " + r.Hot.Value.ToString("0") + "°");
                 if (r.Fan.HasValue) parts.Add(r.Fan.Value <= 0 && r.Core.Value < 60 ? "fan off" : r.Fan.Value.ToString("N0") + " rpm");
-                float dx = x + 30 * S + g.MeasureString(core, fVal).Width + 4 * S;
-                using (var sf = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisCharacter })
-                {
-                    g.DrawString(string.Join("  ·  ", parts), fSmall, bDim, new RectangleF(dx, card.Y + 7 * S, Math.Max(0, spark.X - dx - 6 * S), 18 * S), sf);
-                    if (!string.IsNullOrEmpty(r.Model)) g.DrawString(r.Model, fModel, bDim, new RectangleF(x, card.Y + 27 * S, spark.X - x - 6 * S, 14 * S), sf);
-                }
+                float dx = x + numW + 20 * S;
+                g.DrawString(string.Join("  ·  ", parts), fSmall, bDim, new RectangleF(dx, card.Y + 24 * S, Math.Max(0, spark.X - dx - 6 * S), 16 * S), sf);
             }
             Theme.Spark(g, spark, app.GpuHist, Theme.Accent2, 1);
             y += card.Height + 8 * S;
@@ -1194,8 +1263,12 @@ namespace LoopMedicTray
             var b = new Btn { Rect = r, Text = text, Click = click, Accent = accent };
             buttons.Add(b);
             bool hot = hover != null && hover.Text == text;
-            Color bg = accent ? Theme.Accent : (hot ? Theme.CardHot : Theme.Card);
-            using (var bb = new SolidBrush(bg)) using (var p = Theme.Rounded(r, 6 * S)) g.FillPath(bb, p);
+            Color bg = accent ? Theme.Accent : (hot ? Theme.CardHot : Theme.CardAlt);
+            using (var p = Theme.Rounded(r, 6 * S))
+            {
+                using (var bb = new SolidBrush(bg)) g.FillPath(bb, p);
+                using (var lp = new Pen(accent ? Theme.Accent : Theme.Line)) g.DrawPath(lp, p);
+            }
             using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             using (var tb = new SolidBrush(accent ? Theme.On(Theme.Accent) : Theme.Text)) g.DrawString(text, f, tb, r, sf);
         }

@@ -103,8 +103,8 @@ THE TRAY ICON
                the CPU - right-click > Show graphics card turns it off (off
                by default on laptops). After a power-off: a note with
                "View log"; after a monthly checkup: a line with "View".
-  Right-click  same actions, plus Themes (Stealth - the default -,
-               Atomic, Dark Side, Neon Dark, Neon Light, Ice; status
+  Right-click  same actions, plus Themes (Carbon - the default -,
+               Stealth, Atomic, Dark Side, Neon Dark, Neon Light, Ice; status
                colours never change:
                green ARMED / Live, orange warnings, red alarms),
                Last power-off log, Last checkup, Show graphics card,
