@@ -491,22 +491,107 @@ def setup_mail():
             return text
 
 
+# ---- safe install/update: the running service keeps going until the new files are in and checked; then it's
+#      restarted on them. If anything fails after that - a copy, systemd, or the new service not reporting in -
+#      the previous version (kept in /var/lib/loopmedic/update-previous, root only) is put back and restarted,
+#      so the PC is never left unwatched.
+PREV = "/var/lib/loopmedic/update-previous"
+STATUS = "/run/loopmedic/status.json"
+
+
+def program_files():
+    """(name in PREV, installed path) for everything an update replaces."""
+    return [("loopmedic.py", os.path.join(OPT, "loopmedic.py")), ("loopmedic_tray.py", os.path.join(OPT, "loopmedic_tray.py")),
+            ("cpu-limits.json", os.path.join(OPT, "cpu-limits.json")), ("config.json", ETC_CFG), ("loopmedic.service", UNIT)]
+
+
+def sha256(path):
+    import hashlib
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def backup_previous():
+    """Copy the installed version into PREV. False if nothing is installed yet."""
+    if not os.path.exists(os.path.join(OPT, "loopmedic.py")):
+        return False
+    sudo(["rm", "-rf", PREV])
+    sudo(["install", "-d", "-m", "700", PREV])
+    for name, path in program_files():
+        if os.path.exists(path):
+            sudo(["install", "-m", "600", path, os.path.join(PREV, name)])
+    return True
+
+
+def install_program(cfg_path):
+    """The new program files and settings, each checked byte for byte after the copy."""
+    sudo(["install", "-m", "644", os.path.join(HERE, "loopmedic.py"), os.path.join(HERE, "loopmedic_tray.py"), LIMITS, OPT])
+    sudo(["install", "-m", "644", cfg_path, ETC_CFG])
+    for src in (os.path.join(HERE, "loopmedic.py"), os.path.join(HERE, "loopmedic_tray.py"), LIMITS):
+        if sha256(src) != sha256(os.path.join(OPT, os.path.basename(src))):
+            raise RuntimeError(f"copy check failed for {os.path.join(OPT, os.path.basename(src))}")
+
+
+def wait_for_service(version, since, seconds=60):
+    """True once the service writes status.json with this version after `since`."""
+    end = time.time() + seconds
+    while time.time() < end:
+        time.sleep(1)
+        try:
+            if os.stat(STATUS).st_mtime > since:
+                with open(STATUS, encoding="utf-8") as f:
+                    if json.load(f).get("version") == version:
+                        return True
+        except (OSError, ValueError):
+            pass
+    return False
+
+
+def restart_and_confirm(had_previous):
+    sudo(["systemctl", "daemon-reload"])
+    sudo(["systemctl", "enable", "loopmedic.service"])
+    started = time.time()
+    sudo(["systemctl", "restart", "loopmedic.service"])
+    if not wait_for_service(pg.VERSION, started):
+        if had_previous:
+            raise RuntimeError(f"the new service ({pg.VERSION}) didn't report in within 60 s")
+        say("WARNING: LoopMedic is installed but hasn't reported in yet - check /var/log/loopmedic/loopmedic.log.", "yellow")
+
+
+def restore_previous(why):
+    """Put the backed-up version back and restart it. Always raises (the update did fail)."""
+    say(f"Update failed ({why}) - putting the previous version back...", "yellow")
+    try:
+        for name, path in program_files():
+            if sudo(["test", "-e", os.path.join(PREV, name)], check=False, quiet=True) == 0:
+                sudo(["install", "-m", "644", os.path.join(PREV, name), path])
+        sudo(["systemctl", "daemon-reload"])
+        sudo(["systemctl", "restart", "loopmedic.service"])
+    except Exception as e2:  # noqa: BLE001
+        raise RuntimeError(f"The update failed ({why}) and the previous version couldn't be put back ({e2}). "
+                           "LoopMedic is NOT running - run install.sh again.") from None
+    raise RuntimeError(f"The update failed ({why}). Your previous LoopMedic was put back and is running again.")
+
+
 def install(cfg_path, with_tray, mail_text=None):
     user = getpass.getuser()
     group = grp.getgrgid(os.getgid()).gr_name
     stop_tray()
     remove_pumpguard()
-    sudo(["systemctl", "stop", "loopmedic.service"], check=False, quiet=True)   # not installed yet = harmless "not loaded"
     sudo(["install", "-d", "-m", "755", OPT, os.path.dirname(ETC_CFG), "/var/lib/loopmedic"])
-    sudo(["install", "-m", "644", os.path.join(HERE, "loopmedic.py"), os.path.join(HERE, "loopmedic_tray.py"), LIMITS, OPT])
-    sudo(["install", "-m", "644", cfg_path, ETC_CFG])
-    ensure_mail(mail_text)
-    # control/ is the one folder the tray (you) may write: pause/test/cancel requests. The root
-    # service only reads dates out of it, refuses symlinks and anything over 4 KB.
-    sudo(["install", "-d", "-m", "755", "-o", user, "-g", group, CONTROL])
-    sudo_write(UNIT, unit_text())
-    sudo(["systemctl", "daemon-reload"])
-    sudo(["systemctl", "enable", "--now", "loopmedic.service"])
+    had_previous = backup_previous()
+    try:
+        install_program(cfg_path)
+        ensure_mail(mail_text)
+        # control/ is the one folder the tray (you) may write: pause/test/cancel requests. The root
+        # service only reads dates out of it, refuses symlinks and anything over 4 KB.
+        sudo(["install", "-d", "-m", "755", "-o", user, "-g", group, CONTROL])
+        sudo_write(UNIT, unit_text())
+        restart_and_confirm(had_previous)
+    except Exception as e:  # noqa: BLE001
+        if not had_previous:
+            raise
+        restore_previous(e)
     if with_tray:
         for p in (AUTOSTART, APPENTRY):
             os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -551,16 +636,19 @@ def update_as_root(user, group, allow_downgrade=False):
     tmp = tempfile.NamedTemporaryFile("w", delete=False, suffix=".json")
     json.dump(mine, tmp, indent=2)
     tmp.close()
-    sudo(["systemctl", "stop", "loopmedic.service"], check=False, quiet=True)   # not installed yet = harmless "not loaded"
-    sudo(["install", "-m", "644", os.path.join(HERE, "loopmedic.py"), os.path.join(HERE, "loopmedic_tray.py"), LIMITS, OPT])
-    sudo(["install", "-m", "644", tmp.name, ETC_CFG])
-    os.remove(tmp.name)
-    ensure_mail()
-    sudo(["install", "-d", "-m", "755", "-o", user, "-g", group, CONTROL])
-    sudo_write(UNIT, unit_text())
-    sudo(["systemctl", "daemon-reload"])
-    sudo(["systemctl", "enable", "--now", "loopmedic.service"])
-    sudo(["systemctl", "restart", "loopmedic.service"])
+    had_previous = backup_previous()
+    try:
+        install_program(tmp.name)
+        ensure_mail()
+        sudo(["install", "-d", "-m", "755", "-o", user, "-g", group, CONTROL])
+        sudo_write(UNIT, unit_text())
+        restart_and_confirm(had_previous)
+    except Exception as e:  # noqa: BLE001
+        if not had_previous:
+            raise
+        restore_previous(e)
+    finally:
+        os.remove(tmp.name)
     say(f"LoopMedic updated to {pg.VERSION}.", "green")
 
 

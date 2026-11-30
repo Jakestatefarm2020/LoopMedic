@@ -34,6 +34,15 @@ That builds the new version, keeps the current `config.json` (adding any new set
 and runs the installer. `tools/pack-release.py` signs the packages with the private key, which is never in
 this repo. The Linux tray does the same with `LoopMedic-Linux.tar.gz(.sig)` and pkexec.
 
+**Safe swap (installer, both platforms):** the new program files are copied into `update-new\` and checked
+(SHA-256) while the old watchdog keeps running; the installed ones are copied to `update-previous\`. Only
+then is the old watchdog stopped, the new files swapped in (checked again) and the task registered. The
+update counts as done when `status.json` is written by the new version within 60 s. If any step after the
+stop fails, the previous files go back, the task is registered again and the old version starts; the error
+says so. (On a fresh install there's nothing to go back to: a slow first report is only a warning.) Linux:
+the running service doesn't need stopping to replace its files, so they're copied first and the service is
+restarted on them; the rollback copy lives in `/var/lib/loopmedic/update-previous` (root, 700).
+
 ## Files
 
 | Path (`C:\ProgramData\LoopMedic`) | Who writes | What |
@@ -202,6 +211,10 @@ power-off, temperature-only mode, air cooler mode, supervisor restarts after a c
 warning (off by default, a dying pump, a slow decline, a raised curve, a steady pump, still learning, sampling and relearn)
 and email alerts against a local fake mail server (trip email, encrypted password, live reload, a broken
 file, test emails, and a dead server that must not delay the power-off).
+
+`tests\Test-Installer.ps1` (run as admin, ~2 min) checks the safe swap with a stub watchdog in a scratch
+folder and a scratch task: a fresh install, a good update, and a broken update that must be rolled back.
+Linux: `safe_update_rolls_back` runs the real install code against a scratch root with a fake systemctl.
 
 Tested on the author's own PC (November 2026, real hardware, real forced power-offs; scripts in `tools/real-tests/`):
 

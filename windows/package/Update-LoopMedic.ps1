@@ -82,7 +82,7 @@ try {
 catch {
     Write-Host ''
     Write-Host "UPDATE FAILED: $($_.Exception.Message)" -ForegroundColor Red
-    Write-Host 'Your previous LoopMedic keeps running if the install step was not reached.'
+    Write-Host 'LoopMedic only stops the running version once the new one is fully copied in, and puts the previous version back if the new one fails to start - the message above says which happened.'
     Write-Host 'To update by hand: download LoopMedic.zip from the GitHub Releases page and run Install.bat.'
     Read-Host 'Press Enter to close'
     exit 1

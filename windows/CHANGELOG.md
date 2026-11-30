@@ -53,6 +53,13 @@ LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers 
   105 C for a CPU that isn't listed), and logs when it changes a value. Above TjMax the CPU throttles before
   it gets there, so the trip could never fire; a very low value powered off an idle PC at every boot.
 
+- Fixed: a failed update can no longer leave the PC unwatched. The new version is copied in next to the old
+  one first (and every file checked), and only then is the old watchdog stopped. If anything fails after
+  that - a copy (antivirus, a full disk), the task, or the new watchdog not reporting in within 60 s - the
+  previous version is put back and started again, and the update window says so. The previous version is
+  kept in `update-previous\` until the next update. A tray app that doesn't check in after an update is
+  reported (protection doesn't depend on it).
+
 ## 2.4.0 — 2026-11-29
 
 - **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and

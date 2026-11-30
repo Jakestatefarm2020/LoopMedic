@@ -35,6 +35,11 @@ LoopMedic for Linux. The Windows version (../windows) keeps the same version num
   105 C for a CPU that isn't listed), and logs when it changes a value. Above TjMax the CPU throttles before
   it gets there, so the trip could never fire; a very low value powered off an idle PC at every boot.
 
+- Fixed: a failed update can no longer leave the PC unwatched. The service keeps running while the new files
+  are copied in and checked, then restarts on them. If anything fails - a copy, systemd, or the new service
+  not reporting in within 60 s - the previous version (kept in /var/lib/loopmedic/update-previous) is put
+  back and restarted, and you're told. Same for re-running install.sh over an existing install.
+
 ## 2.4.0 — 2026-11-29
 
 - **Easier setup.** All the questions come first; the last one is "Run the safe test and install?", and

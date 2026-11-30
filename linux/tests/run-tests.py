@@ -1277,6 +1277,99 @@ def t_checkup_first_run_counts_no_gap():
     return p
 
 
+SAFE_UPDATE_SCRIPT = r"""
+import json, os, re, subprocess, sys, time, types
+base, pkg = sys.argv[1], sys.argv[2]
+sys.path.insert(0, pkg)
+import setup_loopmedic as su
+real_run = subprocess.run
+root = os.path.join(base, "root")
+su.OPT = os.path.join(root, "opt"); su.ETC_CFG = os.path.join(root, "etc", "config.json")
+su.UNIT = os.path.join(root, "unit", "loopmedic.service"); su.PREV = os.path.join(root, "var", "update-previous")
+su.STATUS = os.path.join(root, "run", "status.json"); su.CONTROL = os.path.join(root, "var", "control")
+os.makedirs(os.path.dirname(su.STATUS), exist_ok=True)
+events = []
+
+def fake_systemctl(args):
+    events.append(" ".join(args))
+    if args[1] == "restart":
+        code = open(os.path.join(su.OPT, "loopmedic.py")).read()
+        if "BROKEN" not in code:   # a working version reports in; the broken one never does
+            v = re.search(r'VERSION = "([^"]+)"', code).group(1)
+            time.sleep(0.05)
+            json.dump({"version": v, "state": "WATCHING"}, open(su.STATUS, "w"))
+    return 0
+
+def fake_sudo(args, input_text=None, check=True, quiet=False):
+    if args[0] == "systemctl":
+        return fake_systemctl(args)
+    r = real_run(args, input=input_text, text=True, stderr=subprocess.DEVNULL if quiet else None)
+    if check and r.returncode != 0:
+        raise RuntimeError(f"{args} failed ({r.returncode})")
+    return r.returncode
+
+def strip_owner(args):
+    out, skip = [], False
+    for a in args:
+        if skip: skip = False; continue
+        if a in ("-o", "-g"): skip = True; continue
+        out.append(a)
+    return out
+
+su.sudo = lambda args, input_text=None, check=True, quiet=False: fake_sudo(strip_owner(args), input_text, check, quiet)
+su.remove_pumpguard = lambda *a, **k: None
+su.stop_tray = lambda: None
+su.ensure_mail = lambda *a, **k: None
+su.subprocess = types.SimpleNamespace(run=lambda args, **k: None, Popen=subprocess.Popen, DEVNULL=subprocess.DEVNULL)
+orig_wait = su.wait_for_service
+su.wait_for_service = lambda v, since, seconds=60: orig_wait(v, since, 4)
+cfg = os.path.join(base, "config.json"); open(cfg, "w").write("{}")
+
+def release(ver, broken=False):
+    d = os.path.join(base, "src-" + ver); os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, "loopmedic.py"), "w").write(f'VERSION = "{ver}"\n' + ("BROKEN = True\n" if broken else ""))
+    open(os.path.join(d, "loopmedic_tray.py"), "w").write("# tray " + ver + "\n")
+    open(os.path.join(d, "cpu-limits.json"), "w").write("{}")
+    su.HERE = d; su.LIMITS = os.path.join(d, "cpu-limits.json"); su.pg.VERSION = ver
+
+def installed():
+    return re.search(r'VERSION = "([^"]+)"', open(os.path.join(su.OPT, "loopmedic.py")).read()).group(1)
+
+def status():
+    try: return json.load(open(su.STATUS)).get("version")
+    except Exception: return None
+
+out = {}
+os.makedirs(su.OPT, exist_ok=True)
+release("1.0.1"); su.install(cfg, False); out["a"] = [installed(), status()]
+release("1.0.2"); su.install(cfg, False)
+out["b"] = [installed(), status(), re.search(r'"([^"]+)"', open(os.path.join(su.PREV, "loopmedic.py")).read()).group(1)]
+release("1.0.3", broken=True)
+try:
+    su.install(cfg, False); out["c_err"] = None
+except RuntimeError as e:
+    out["c_err"] = str(e)
+out["c"] = [installed(), status(), sum("restart" in e for e in events)]
+print(json.dumps(out))
+"""
+
+
+def t_safe_update_rolls_back():
+    d = tempfile.mkdtemp(dir=BASE, prefix="safe_update_")
+    r = subprocess.run([sys.executable, "-c", SAFE_UPDATE_SCRIPT, d, os.path.join(REPO, "loopmedic")],
+                       capture_output=True, text=True, timeout=120)
+    p = []
+    try:
+        out = json.loads(r.stdout.strip().splitlines()[-1])
+    except Exception:  # noqa: BLE001
+        return [f"script failed: {r.stdout[-400:]} {r.stderr[-800:]}"]
+    expect(out["a"] == ["1.0.1", "1.0.1"], f"fresh install runs and reports 1.0.1 ({out['a']})", p)
+    expect(out["b"] == ["1.0.2", "1.0.2", "1.0.1"], f"good update: 1.0.2 runs, 1.0.1 kept as previous ({out['b']})", p)
+    expect(out["c_err"] and "put back" in out["c_err"], f"broken update reports a rollback ({out['c_err']})", p)
+    expect(out["c"][:2] == ["1.0.2", "1.0.2"], f"1.0.2 is installed and reporting again ({out['c']})", p)
+    return p
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("t_")]
     if len(sys.argv) > 1:
