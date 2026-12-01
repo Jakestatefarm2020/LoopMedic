@@ -2,6 +2,24 @@
 
 LoopMedic for Linux. The Windows version (../windows) keeps the same version numbers and rules.
 
+## 2.5.1 — 2026-12-01
+
+Case-fan warning fixes (still warning only, never a trip).
+
+- **Learned zero-RPM fans are watched while warm.** A fan that LoopMedic has learned switches itself off
+  now also warns if it stops while the CPU is at 60 °C or more and stays there for 60 s. Before, a
+  learned fan only warned at 70 °C or more for 2 minutes, so on most PCs a fan dying under a normal
+  gaming load went unnoticed.
+- **Long stops count toward learning.** A fan that stays off for a long time while the PC is idle still
+  warns while LoopMedic is learning, but once it starts again by itself that stop now counts as a
+  learning cycle. Before, a fan that idles for hours could never be learned. Stops shorter than 30 s
+  (tach glitches) don't count.
+- **55 °C cool line.** A stop only counts toward learning if it began with the CPU under 55 °C and never
+  reached 60 °C (as planned for 2.5); stops that begin at 55–59 °C neither count nor warn on their own.
+- **Fan mute requests are checked.** "It's meant to be off" is only accepted for a real case fan on this
+  PC, so text written into the control file never reaches the log.
+- **Test alert pop-up** no longer says "check your inbox" when the alert went to ntfy or Discord.
+
 ## 2.5.0 — 2026-11-30
 
 GUI setup wizard, ntfy & Discord webhook alerts, dead case-fan warnings with auto-learning zero-RPM curves, and cross-distro testing.

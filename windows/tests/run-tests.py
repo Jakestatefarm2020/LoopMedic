@@ -1186,6 +1186,65 @@ def t_dead_fan_and_zero_rpm_learning():
     return p
 
 
+def t_fan_rules_learned_and_learning():
+    """2.5.1: the 60 C rule covers learned fans, long cool stops still count as learning cycles, 55-59 C stops don't,
+    and a mute request for something that isn't a case fan is ignored (never reaches the log as typed)."""
+    FID = "/lpc/fake/0/fan/1"
+    fast = ("--fan-stop-seconds", 3, "--fan-cool-stop-seconds", 5, "--fan-hot-stop-seconds", 4)
+
+    def curves(rig, cycles):
+        rig.write_json("fan-curves.json", {FID: {"muted": False, "cycles": cycles, "firstCycle": (datetime.now() - timedelta(days=3)).astimezone().isoformat(),
+                                                 "lastRpm": 1200, "seenSpin": True}})
+
+    def fan(st):
+        return next((x for x in st.get("fans", []) if x.get("id") == FID), {})
+
+    # 1. learned fan stops while the CPU is already >= 60 C -> warns after --fan-stop-seconds
+    a = Rig("fan_learned_warm_stop", temp=65); curves(a, 3)
+    a.start(*fast, duration=14)
+    time.sleep(4); a.push(temp=65, fan2=0)
+    time.sleep(7); st_a = a.status(); a.wait()
+
+    # 2+3. learned fan off while cool, CPU then warms to 65 C -> stays idle; CPU reaches 72 C -> warns (hot rule)
+    b = Rig("fan_learned_warmup", temp=45); curves(b, 3)
+    b.start(*fast, duration=24)
+    time.sleep(4); b.push(temp=45, fan2=0)
+    time.sleep(3); b.push(temp=65)
+    time.sleep(7); st_b_warm = b.status()
+    b.push(temp=72)
+    time.sleep(8); st_b_hot = b.status(); b.wait()
+
+    # 4+5. still learning (2 cycles): a long cool stop warns, the fan restarts by itself -> 3rd cycle -> now learned,
+    #      so the next long cool stop stays idle
+    c = Rig("fan_long_stop_counts", temp=45); curves(c, 2)
+    c.start(*fast, duration=26)
+    time.sleep(4); c.push(fan2=0)
+    time.sleep(8); st_c_warn = c.status()
+    c.push(fan2=1200)
+    time.sleep(4); c.push(fan2=0)
+    time.sleep(8); st_c_learned = c.status(); c.wait()
+
+    # 6. a stop that begins at 57 C (between cool and warm) is not a learning cycle; plus a bogus mute request
+    d = Rig("fan_57c_no_cycle", temp=57); curves(d, 2)
+    d.start(*fast, duration=26)
+    time.sleep(4); d.push(fan2=0)
+    time.sleep(8)
+    d.write_json(os.path.join("control", "fan-mute.json"), {"id": "not-a-fan\r\nWARNING: fake line", "at": datetime.now().astimezone().isoformat()})
+    d.push(fan2=1200)
+    time.sleep(4); d.push(temp=45, fan2=0)
+    time.sleep(8); st_d = d.status(); d.wait()
+
+    p = []
+    expect(fan(st_a).get("state") == "stopped" and st_a.get("state") == "ARMED", f"learned fan stopped while warm warns, no trip ({fan(st_a)}, {st_a.get('state')})", p)
+    expect(fan(st_b_warm).get("state") == "idle", f"learned fan off, CPU warms to 65 C -> still idle ({fan(st_b_warm)})", p)
+    expect(fan(st_b_hot).get("state") == "stopped", f"learned fan off at 72 C -> warns ({fan(st_b_hot)})", p)
+    expect(fan(st_c_warn).get("state") == "stopped", f"learning: long cool stop warns ({fan(st_c_warn)})", p)
+    expect(fan(st_c_learned).get("state") == "idle", f"long stop that restarted by itself counted -> learned, idle ({fan(st_c_learned)})", p)
+    expect(fan(st_d).get("state") == "stopped", f"57 C stop not counted -> still learning, warns ({fan(st_d)})", p)
+    expect("Fan mute request ignored" in d.log() and "not-a-fan" not in d.log(), "bogus mute ignored, not logged as typed", p)
+    return p
+
+
 def t_ntfy_and_discord_alerts():
     import http.server
     got = []

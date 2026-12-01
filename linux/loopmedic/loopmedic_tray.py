@@ -1838,7 +1838,7 @@ class TrayApp:
 
     def mail_test(self):
         if self.write_control("mail-test.json", "at", datetime.now(), True):
-            self.balloon("Test email on its way - check your inbox (and spam) in a minute.")
+            self.balloon("Test alert on its way - check your email (and spam), ntfy or Discord in a minute.")
 
     def warn(self, text):
         if len(text) > 250:

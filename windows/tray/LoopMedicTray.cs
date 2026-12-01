@@ -27,7 +27,7 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyCompany("Jake")]
 [assembly: System.Reflection.AssemblyProduct("LoopMedic")]
 [assembly: System.Reflection.AssemblyCopyright("(c) 2026 Jake")]
-[assembly: System.Reflection.AssemblyVersion("2.5.0.0")]
+[assembly: System.Reflection.AssemblyVersion("2.5.1.0")]
 
 namespace LoopMedicTray
 {
@@ -416,7 +416,7 @@ namespace LoopMedicTray
             miRelearn = new ToolStripMenuItem("Relearn normal pump speed", null, delegate { Relearn(); });
             menu.Items.Add(miRelearn);
             miMail = new ToolStripMenuItem("Send a test alert", null, delegate {
-                if (WriteControl("mail-test.json", "at", DateTime.Now, true)) Balloon("Test email on its way - check your inbox (and spam) in a minute.");
+                if (WriteControl("mail-test.json", "at", DateTime.Now, true)) Balloon("Test alert on its way - check your email (and spam), ntfy or Discord in a minute.");
             });
             menu.Items.Add(miMail);
             menu.Items.Add(new ToolStripSeparator());

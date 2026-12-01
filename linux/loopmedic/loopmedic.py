@@ -56,7 +56,7 @@ import time
 from datetime import datetime, timedelta
 from email.message import EmailMessage
 
-VERSION = "2.5.0"
+VERSION = "2.5.1"
 GPU_CHIPS = {"amdgpu", "radeon", "nouveau", "nvidia", "i915", "xe"}
 CPU_CHIPS = ("k10temp", "zenpower", "coretemp")
 TIMER_UNIT = "loopmedic-poweroff"
@@ -1728,14 +1728,27 @@ class FanWatch:
         self.dirty = True
         self.log(f"Case fan muted ({fid}): won't warn when idle.")
 
-    def update(self, fid, name, rpm, temp, mono, now, stop_s, cool_stop_s):
+    @staticmethod
+    def is_learned(e, now, learn_days):
+        """Known to switch itself off: 3+ clean stop/start cycles, the first one learn_days or more ago."""
+        return e["cycles"] >= 3 and e["first_cycle"] is not None and (now - e["first_cycle"]).total_seconds() >= learn_days * 86400
+
+    def update(self, fid, name, rpm, temp, mono, now, stop_s, cool_stop_s, hot_stop_s=120, learn_days=2.0):
+        """Rules (all warning only):
+          1. Every fan: stopped while the CPU is >= 60 C and it stays >= 60 C for stop_s (60 s). A fan still learning
+             also counts a warm-up that comes after it stopped; a learned fan only a stop that began while warm.
+          2. Every fan: at 0 rpm while the CPU is >= 70 C for hot_stop_s (2 min).
+          3. Learning only: at 0 rpm for cool_stop_s (15 min) at all.
+        A stop that began below 55 C, never reached 60 C, lasted min(30, stop_s) s or more (not a one-reading tach
+        glitch) and ended with the fan starting again on its own is one learning cycle - however long it lasted."""
         e = self._entry(fid)
         if rpm is None:
             return e
         if rpm > 0:
             if e["warned"]:
                 self.log(f"Case fan {name} spinning again ({rpm:.0f} rpm).")
-            if e["was_idle"] and not e["zero_hot"] and not e["warned"]:
+            if (e["zero_since"] is not None and e.get("stopped_cool") and not e["zero_hot"] and not e["muted"]
+                    and mono - e["zero_since"] >= min(30, stop_s)):
                 e["cycles"] += 1
                 if e["first_cycle"] is None:
                     e["first_cycle"] = now
@@ -1743,34 +1756,41 @@ class FanWatch:
             if not e["seen_spin"]:
                 e["seen_spin"] = True
                 self.dirty = True
-            e.update({"last_rpm": float(rpm), "zero_since": None, "hot_zero_since": None,
-                      "zero_hot": False, "warned": False, "was_idle": False, "stopped_at": None, "state": ""})
+            e.update({"last_rpm": float(rpm), "zero_since": None, "hot_zero_since": None, "warm_since": None,
+                      "zero_hot": False, "stopped_cool": False, "stopped_warm": False,
+                      "warned": False, "was_idle": False, "stopped_at": None, "state": ""})
             return e
 
         if not e["seen_spin"] or e["muted"]:
             e["state"] = "idle" if e["seen_spin"] else ""
             return e
+        warm = temp is not None and temp >= 60
         if e["zero_since"] is None:
             e["zero_since"] = mono
             e["stopped_at"] = now.strftime("%H:%M")
-            e["zero_hot"] = temp is not None and temp >= 60
-        if temp is not None and temp >= 60:
+            e["stopped_warm"] = warm
+            e["stopped_cool"] = temp is not None and temp < 55
+            e["zero_hot"] = False
+        if warm:
             e["zero_hot"] = True
-
-        learned = e["cycles"] >= 3 and e["first_cycle"] is not None and (now - e["first_cycle"]).total_seconds() >= 2 * 86400
-        is_stopped = False
-        if learned:
-            if temp is not None and temp >= 70:
-                if e["hot_zero_since"] is None:
-                    e["hot_zero_since"] = mono
-                if mono - e["hot_zero_since"] >= max(stop_s, 120):
-                    is_stopped = True
-            else:
-                e["hot_zero_since"] = None
+            if e.get("warm_since") is None:
+                e["warm_since"] = mono
         else:
-            held = mono - e["zero_since"]
-            if (e["zero_hot"] and held >= stop_s) or held >= cool_stop_s:
-                is_stopped = True
+            e["warm_since"] = None
+        if temp is not None and temp >= 70:
+            if e["hot_zero_since"] is None:
+                e["hot_zero_since"] = mono
+        else:
+            e["hot_zero_since"] = None
+
+        learned = self.is_learned(e, now, learn_days)
+        held = mono - e["zero_since"]
+        hot_rule = e["hot_zero_since"] is not None and mono - e["hot_zero_since"] >= hot_stop_s
+        if learned:
+            is_stopped = hot_rule or (e.get("stopped_warm") and e.get("warm_since") is not None
+                                      and mono - e["warm_since"] >= stop_s)
+        else:
+            is_stopped = hot_rule or (e["zero_hot"] and held >= stop_s) or held >= cool_stop_s
 
         if is_stopped:
             e["state"], e["was_idle"] = "stopped", False
@@ -1796,7 +1816,8 @@ def _build_fans(fans, pump, rpm, temp, mono, now, fan_watch, a):
         fr = rpm if is_pump else f.read()
         d = {"id": f.id, "name": f.label, "rpm": fr, "pump": is_pump}
         if not is_pump:
-            fw = fan_watch.update(f.id, f.label, fr, temp, mono, now, max(2, a.fan_stop_seconds), max(2, a.fan_cool_stop_seconds))
+            fw = fan_watch.update(f.id, f.label, fr, temp, mono, now, max(2, a.fan_stop_seconds), max(2, a.fan_cool_stop_seconds),
+                                  max(2, a.fan_hot_stop_seconds), max(0.0, a.fan_learn_days))
             if fw["state"]:
                 d["state"] = fw["state"]
                 d["lastRpm"] = fw["last_rpm"]
@@ -1839,6 +1860,8 @@ def main(argv=None):
     ap.add_argument("--checkup-min-days", type=float, default=CHECKUP_MIN_DAYS, help="tests: shortest period for a monthly checkup")
     ap.add_argument("--fan-stop-seconds", type=int, default=60, help="tests: seconds before a stopped case fan warns")
     ap.add_argument("--fan-cool-stop-seconds", type=int, default=900, help="tests: seconds before a cool 0-rpm fan warns while learning")
+    ap.add_argument("--fan-hot-stop-seconds", type=int, default=120, help="tests: seconds at 0 rpm with the CPU >= 70 C before a case fan warns")
+    ap.add_argument("--fan-learn-days", type=float, default=2.0, help="tests: zero-RPM learning period in days")
     a = ap.parse_args(argv)
 
     log = Log(a.log)
@@ -2741,8 +2764,13 @@ def main(argv=None):
             fm_at = parse_when(fm[0].get("at")) if fm else None
             if fm_at and fm_at > last_fan_mute and abs((now - fm_at).total_seconds()) < 300:
                 last_fan_mute = fm_at
-                fan_watch.mute(str(fm[0].get("id") or ""))
-                fan_watch.save(True, mono)
+                # Only a real case-fan sensor ID is taken, so nothing typed into the control file reaches the log.
+                mute_id = fm[0].get("id")
+                if isinstance(mute_id, str) and any(f.id == mute_id and not (pump and f.id == pump.id) for f in fans):
+                    fan_watch.mute(mute_id)
+                    fan_watch.save(True, mono)
+                else:
+                    log("Fan mute request ignored: not a case fan on this PC.")
 
             # --- early warning: health samples (warning only, never a trip)
             if health:

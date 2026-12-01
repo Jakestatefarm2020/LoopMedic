@@ -35,7 +35,7 @@ using System.Web.Script.Serialization;
 [assembly: AssemblyDescription("LoopMedic watchdog - powers the PC off if the AIO pump stops or the CPU overheats")]
 [assembly: AssemblyCompany("Jake")]
 [assembly: AssemblyCopyright("(c) 2026 Jake")]
-[assembly: AssemblyVersion("2.5.0.0")]
+[assembly: AssemblyVersion("2.5.1.0")]
 
 namespace LoopMedic
 {
@@ -48,7 +48,8 @@ namespace LoopMedic
         public string Package, Signature, TestKey;   // --apply-update
         public int NpClearSeconds = 120;   // healthy this long before "Protecting again" (tests make it short)
         public int StuckSeconds = 600;     // a reading that hasn't changed this long (pump: 3x) counts as stuck (tests make it short)
-        public int FanStopSeconds = 60, FanCoolStopSeconds = 900;   // dead case-fan warning thresholds (tests make them short)
+        public int FanStopSeconds = 60, FanCoolStopSeconds = 900, FanHotStopSeconds = 120;   // dead case-fan warning thresholds (tests make them short)
+        public double FanLearnDays = 2.0;   // zero-RPM learning period (tests make it short)
         public int Duration, SimulateStall, SimulateSleep, SimulateSleepAt = 10, SimulateHealthy, Delay = 30, CrashAfter, HangAfter, Parent;
         public double SimulatePump = -1, SelfTestIntervalHours = 24 * 30, SelfTestMinUptime = 600, CheckupMinDays = Checkup.MinDays;
         public string FakeSensors, TripStarted, TripId, Reason = "", Kind = "pump";
@@ -92,6 +93,8 @@ namespace LoopMedic
                     case "--stuck-seconds": o.StuckSeconds = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--fan-stop-seconds": o.FanStopSeconds = Math.Max(2, ParseInt(next())); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--fan-cool-stop-seconds": o.FanCoolStopSeconds = Math.Max(2, ParseInt(next())); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
+                    case "--fan-hot-stop-seconds": o.FanHotStopSeconds = Math.Max(2, ParseInt(next())); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
+                    case "--fan-learn-days": o.FanLearnDays = Math.Max(0, ParseDouble(next(), o.FanLearnDays)); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--hang-after": o.HangAfter = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--fake-sensors": o.FakeSensors = next(); o.PassThrough.Add(k); o.PassThrough.Add(o.FakeSensors); pass = false; break;
                     case "--selftest-interval-hours": o.SelfTestIntervalHours = ParseDouble(next(), o.SelfTestIntervalHours); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
@@ -115,7 +118,7 @@ namespace LoopMedic
 
     static class Program
     {
-        public const string Version = "2.5.0";
+        public const string Version = "2.5.1";
         public static Options Opt;
 
         static int Main(string[] args)
@@ -1591,8 +1594,9 @@ namespace LoopMedic
         public class Entry
         {
             public bool SeenSpin, Muted, ZeroWhileHot, Warned, WasIdle;
+            public bool StoppedCool, StoppedWarm;   // CPU < 55 C / >= 60 C at the moment this stop began
             public double LastRpm;
-            public double? ZeroSinceMono, HotZeroSinceMono;
+            public double? ZeroSinceMono, HotZeroSinceMono, WarmSinceMono;
             public string StoppedAt;
             public int Cycles;
             public DateTime? FirstCycle;
@@ -1655,7 +1659,21 @@ namespace LoopMedic
             Log.Write("Case fan muted (" + id + "): won't warn when idle.");
         }
 
-        public Entry Update(string id, string name, double? rpm, double? temp, double nowMono, DateTime nowWall, int stopS, int coolStopS)
+        // Is this fan known to switch itself off (3+ clean stop/start cycles, the first one learnDays or more ago)?
+        public static bool IsLearned(Entry e, DateTime nowWall, double learnDays)
+        {
+            return e.Cycles >= 3 && e.FirstCycle.HasValue && (nowWall - e.FirstCycle.Value).TotalDays >= learnDays;
+        }
+
+        // Rules (all warning only):
+        //   1. Every fan: stopped while the CPU is >= 60 C and it stays >= 60 C for stopS (60 s). A fan still learning
+        //      also counts a warm-up that comes after it stopped; a learned fan only a stop that began while warm.
+        //   2. Every fan: at 0 rpm while the CPU is >= 70 C for hotStopS (2 min).
+        //   3. Learning only: at 0 rpm for coolStopS (15 min) at all.
+        // A stop that began below 55 C, never reached 60 C, lasted minCycleS or more (not a one-reading tach glitch)
+        // and ended with the fan starting again on its own is one learning cycle - however long it lasted.
+        public Entry Update(string id, string name, double? rpm, double? temp, double nowMono, DateTime nowWall,
+                            int stopS, int coolStopS, int hotStopS, double learnDays)
         {
             Entry e;
             if (!entries.TryGetValue(id, out e)) { e = new Entry(); entries[id] = e; }
@@ -1664,45 +1682,44 @@ namespace LoopMedic
             if (r > 0)
             {
                 if (e.Warned) Log.Write("Case fan " + name + " spinning again (" + r.ToString("0") + " rpm).");
-                if (e.WasIdle && !e.ZeroWhileHot && !e.Warned)
+                double minCycleS = Math.Min(30, stopS);
+                if (e.ZeroSinceMono.HasValue && e.StoppedCool && !e.ZeroWhileHot && !e.Muted && nowMono - e.ZeroSinceMono.Value >= minCycleS)
                 {
                     e.Cycles++;
                     if (!e.FirstCycle.HasValue) e.FirstCycle = nowWall;
                     dirty = true;
                 }
                 if (!e.SeenSpin) { e.SeenSpin = true; dirty = true; }
-                e.LastRpm = r; e.ZeroSinceMono = null; e.HotZeroSinceMono = null;
-                e.ZeroWhileHot = false; e.Warned = false; e.WasIdle = false; e.StoppedAt = null; e.State = "";
+                e.LastRpm = r; e.ZeroSinceMono = null; e.HotZeroSinceMono = null; e.WarmSinceMono = null;
+                e.ZeroWhileHot = false; e.StoppedCool = false; e.StoppedWarm = false;
+                e.Warned = false; e.WasIdle = false; e.StoppedAt = null; e.State = "";
                 return e;
             }
 
             // rpm <= 0
             if (!e.SeenSpin || e.Muted) { e.State = e.SeenSpin ? "idle" : ""; return e; }
+            bool warm = temp.HasValue && temp.Value >= 60;
             if (!e.ZeroSinceMono.HasValue)
             {
                 e.ZeroSinceMono = nowMono;
                 e.StoppedAt = nowWall.ToString("HH:mm");
-                e.ZeroWhileHot = temp.HasValue && temp.Value >= 60;
+                e.StoppedWarm = warm;
+                e.StoppedCool = temp.HasValue && temp.Value < 55;
+                e.ZeroWhileHot = false;
             }
-            if (temp.HasValue && temp.Value >= 60) e.ZeroWhileHot = true;
+            if (warm) { e.ZeroWhileHot = true; if (!e.WarmSinceMono.HasValue) e.WarmSinceMono = nowMono; }
+            else e.WarmSinceMono = null;
+            if (temp.HasValue && temp.Value >= 70) { if (!e.HotZeroSinceMono.HasValue) e.HotZeroSinceMono = nowMono; }
+            else e.HotZeroSinceMono = null;
 
-            bool learned = e.Cycles >= 3 && e.FirstCycle.HasValue && (nowWall - e.FirstCycle.Value).TotalDays >= 2.0;
-            bool isStopped = false;
+            bool learned = IsLearned(e, nowWall, learnDays);
+            double held = nowMono - e.ZeroSinceMono.Value;
+            bool hotRule = e.HotZeroSinceMono.HasValue && nowMono - e.HotZeroSinceMono.Value >= hotStopS;
+            bool isStopped;
             if (learned)
-            {
-                if (temp.HasValue && temp.Value >= 70)
-                {
-                    if (!e.HotZeroSinceMono.HasValue) e.HotZeroSinceMono = nowMono;
-                    if (nowMono - e.HotZeroSinceMono.Value >= Math.Max(stopS, 120)) isStopped = true;
-                }
-                else e.HotZeroSinceMono = null;
-            }
+                isStopped = hotRule || (e.StoppedWarm && e.WarmSinceMono.HasValue && nowMono - e.WarmSinceMono.Value >= stopS);
             else
-            {
-                double held = nowMono - e.ZeroSinceMono.Value;
-                if (e.ZeroWhileHot && held >= stopS) isStopped = true;
-                else if (held >= coolStopS) isStopped = true;
-            }
+                isStopped = hotRule || (e.ZeroWhileHot && held >= stopS) || held >= coolStopS;
 
             if (isStopped)
             {
@@ -2815,8 +2832,14 @@ namespace LoopMedic
                 if (muteAt.HasValue && muteAt.Value > lastFanMute && muteAt.Value <= wall.AddMinutes(5) && (wall - muteAt.Value).TotalMinutes < 5)
                 {
                     lastFanMute = muteAt.Value;
-                    fanWatch.Mute(Json.Str(muteDoc, "id"));
-                    fanWatch.Save(true, now);
+                    // Only a real case-fan sensor ID is taken, so nothing typed into the control file reaches the log.
+                    string muteId = Json.Str(muteDoc, "id");
+                    if (muteId != null && fanSensors.Any(f => f.Id == muteId && (pump == null || f.Id != pump.Id)))
+                    {
+                        fanWatch.Mute(muteId);
+                        fanWatch.Save(true, now);
+                    }
+                    else Log.Write("Fan mute request ignored: not a case fan on this PC.");
                 }
 
                 // ---- early warning: health samples (warning only, never a trip) ----
@@ -2882,7 +2905,7 @@ namespace LoopMedic
                 {
                     bool isPump = pump != null && f.Id == pump.Id;
                     double? fr = isPump ? rpm : f.Read();
-                    var fw = !isPump ? fanWatch.Update(f.Id, f.Name, fr, temp, now, wall, opt.FanStopSeconds, opt.FanCoolStopSeconds) : null;
+                    var fw = !isPump ? fanWatch.Update(f.Id, f.Name, fr, temp, now, wall, opt.FanStopSeconds, opt.FanCoolStopSeconds, opt.FanHotStopSeconds, opt.FanLearnDays) : null;
                     var fd = new Dictionary<string, object> { { "id", f.Id }, { "name", f.Name }, { "rpm", fr }, { "pump", isPump } };
                     if (fw != null && fw.State.Length > 0)
                     {
