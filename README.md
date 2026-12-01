@@ -46,8 +46,8 @@ signed by one of these two:
 
 | key | fingerprint |
 |---|---|
-| main   | `D2DD 9D2B 5A05 B6CF E1DE 1FF4 E5D7 B3D9 0F10 8D8C 0394 70A7 F1CD BA84 76E2 D6FC` |
-| backup (kept offline, only used if the main key is ever lost or leaked) | `F39B 6717 DC87 ACB9 DBAD 67A7 C362 B5C0 98A3 1F5A 18AD F417 99BE 77DD 295F 872D` |
+| Main   | `D2DD 9D2B 5A05 B6CF E1DE 1FF4 E5D7 B3D9 0F10 8D8C 0394 70A7 F1CD BA84 76E2 D6FC` |
+| Backup | `F39B 6717 DC87 ACB9 DBAD 67A7 C362 B5C0 98A3 1F5A 18AD F417 99BE 77DD 295F 872D` |
 
 <details>
 <summary><b>For developers</b>: repo layout, building, tests</summary>
