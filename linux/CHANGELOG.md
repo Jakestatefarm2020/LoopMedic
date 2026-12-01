@@ -2,6 +2,22 @@
 
 LoopMedic for Linux. The Windows version (../windows) keeps the same version numbers and rules.
 
+## 2.5.0 — 2026-11-30
+
+GUI setup wizard, ntfy & Discord webhook alerts, dead case-fan warnings with auto-learning zero-RPM curves, and cross-distro testing.
+
+- **GUI setup wizard (`setup_gui.py`).** Step-by-step Carbon dark PySide6 wizard with the Pulse Shield
+  logo, live fastest-first fan list, CPU limit picker, optional alert setup + test button, and dry-run test
+  before install (automatically falls back to CLI when no display is present or `--cli` is passed).
+- **ntfy & Discord alerts.** Added outbound `ntfy` mobile push (`https://ntfy.sh` or custom server) and
+  Discord webhook support to `mail.json`, encrypted with the root-only key. Tray menu: **Send a test alert**.
+- **Dead case-fan warning & zero-RPM learning.** Case fans that drop to `0 rpm` no longer vanish:
+  healthy idle / learned zero-RPM headers show **Idle** next to the track bar; unexpected stops (or
+  headers staying at `0 rpm` during the 2–3 day learning window) warn in amber **0 rpm STOPPED** with an
+  **"It's meant to be off"** mute link (warning only, never trips).
+- **Cross-distro & setup tests.** Added automated setup tests and verified across Arch, Ubuntu 24.04,
+  Debian, Fedora 44, and openSUSE Tumbleweed in WSL.
+
 ## 2.4.2 — 2026-11-30
 
 Tray panel redesign and seven refreshed themes.

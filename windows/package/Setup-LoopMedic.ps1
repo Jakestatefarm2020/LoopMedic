@@ -3,7 +3,7 @@ LoopMedic by Jake, (c) 2026 - guided setup. Start it with Install.bat (that asks
 Steps: unblock files + build (build.ps1) -> check PawnIO driver -> pick the pump sensor ->
 choose the CPU temperature limit -> safe test (no shutdown) -> install.
 #>
-param([switch]$Cli, [string]$FakeSensors = '', [string]$OutRoot = '')
+param([switch]$Cli, [switch]$Mock, [string]$FakeSensors = '', [string]$OutRoot = '')
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 if ($OutRoot) { $here = $OutRoot }
@@ -48,7 +48,7 @@ try {
         $guiScript = Join-Path $here 'Setup-Gui.ps1'
         if (-not $Cli -and (Test-Path $guiScript)) {
             . $guiScript
-            Start-LoopMedicGui -Here $here
+            Start-LoopMedicGui -Here $here -Mock:$Mock
             exit 0
         }
     }

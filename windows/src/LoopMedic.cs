@@ -35,7 +35,7 @@ using System.Web.Script.Serialization;
 [assembly: AssemblyDescription("LoopMedic watchdog - powers the PC off if the AIO pump stops or the CPU overheats")]
 [assembly: AssemblyCompany("Jake")]
 [assembly: AssemblyCopyright("(c) 2026 Jake")]
-[assembly: AssemblyVersion("2.4.2.0")]
+[assembly: AssemblyVersion("2.5.0.0")]
 
 namespace LoopMedic
 {
@@ -115,7 +115,7 @@ namespace LoopMedic
 
     static class Program
     {
-        public const string Version = "2.4.2";
+        public const string Version = "2.5.0";
         public static Options Opt;
 
         static int Main(string[] args)
