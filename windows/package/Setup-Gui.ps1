@@ -46,7 +46,9 @@ function Start-LoopMedicGui {
     $icoPath = Join-Path $Here 'loopmedic.ico'
     if (Test-Path $icoPath) { $form.Icon = New-Object Drawing.Icon($icoPath) }
     try {
-        Add-Type -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int s);' -Name Dwm -Namespace LmSetup -ErrorAction SilentlyContinue
+        Add-Type -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int s); [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);' -Name Dwm -Namespace LmSetup -ErrorAction SilentlyContinue
+        $cw = [LmSetup.Dwm]::GetConsoleWindow()
+        if ($cw -ne [IntPtr]::Zero) { [LmSetup.Dwm]::ShowWindow($cw, 0) | Out-Null }
         $form.Add_HandleCreated({ $d = 1; [LmSetup.Dwm]::DwmSetWindowAttribute($form.Handle, 20, [ref]$d, 4) | Out-Null })
     } catch { }
 
