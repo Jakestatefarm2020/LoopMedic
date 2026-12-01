@@ -37,19 +37,37 @@ function Start-LoopMedicGui {
     $form.Font = $fBody
     $icoPath = Join-Path $Here 'loopmedic.ico'
     if (Test-Path $icoPath) { $form.Icon = New-Object Drawing.Icon($icoPath) }
+    try {
+        Add-Type -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int s);' -Name Dwm -Namespace LmSetup -ErrorAction SilentlyContinue
+        $form.Add_HandleCreated({ $d = 1; [LmSetup.Dwm]::DwmSetWindowAttribute($form.Handle, 20, [ref]$d, 4) | Out-Null })
+    } catch { }
 
     # Header
     $hdr = New-Object Windows.Forms.Panel
     $hdr.SetBounds(0, 0, 620, 56)
     $hdr.BackColor = $cAlt
     $form.Controls.Add($hdr)
-    if ($form.Icon) {
-        $pic = New-Object Windows.Forms.PictureBox
-        $pic.SetBounds(18, 12, 32, 32)
-        $pic.SizeMode = 'StretchImage'
-        $pic.Image = $form.Icon.ToBitmap()
-        $hdr.Controls.Add($pic)
-    }
+    $pic = New-Object Windows.Forms.PictureBox
+    $pic.SetBounds(18, 12, 32, 32)
+    $pic.BackColor = $cAlt
+    $pic.Add_Paint({
+        param($s, $e)
+        $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+        $sh = [Drawing.PointF[]]@(
+            (New-Object Drawing.PointF 16,3), (New-Object Drawing.PointF 26,7), (New-Object Drawing.PointF 26,15),
+            (New-Object Drawing.PointF 23,23), (New-Object Drawing.PointF 16,28),
+            (New-Object Drawing.PointF 9,23), (New-Object Drawing.PointF 6,15), (New-Object Drawing.PointF 6,7), (New-Object Drawing.PointF 16,3)
+        )
+        $p1 = New-Object Drawing.Pen($cText, 2.0); $p1.LineJoin = 'Round'
+        $g.DrawLines($p1, $sh); $p1.Dispose()
+        $pl = [Drawing.PointF[]]@(
+            (New-Object Drawing.PointF 8,16.5), (New-Object Drawing.PointF 11.5,16.5), (New-Object Drawing.PointF 13.5,11),
+            (New-Object Drawing.PointF 16.5,21), (New-Object Drawing.PointF 19.5,14.5), (New-Object Drawing.PointF 21,16.5), (New-Object Drawing.PointF 24,16.5)
+        )
+        $p2 = New-Object Drawing.Pen($cCyan, 2.0); $p2.LineJoin = 'Round'; $p2.StartCap = 'Round'; $p2.EndCap = 'Round'
+        $g.DrawLines($p2, $pl); $p2.Dispose()
+    })
+    $hdr.Controls.Add($pic)
     $lblTitle = New-Object Windows.Forms.Label
     $lblTitle.SetBounds(58, 10, 360, 22)
     $lblTitle.Font = $fHead
@@ -252,8 +270,26 @@ function Start-LoopMedicGui {
 
             $lvFans = New-Object Windows.Forms.ListView; $lvFans.SetBounds(0, 30, 560, 225)
             $lvFans.View = 'Details'; $lvFans.FullRowSelect = $true; $lvFans.MultiSelect = $false; $lvFans.HeaderStyle = 'Nonclickable'
-            $lvFans.BackColor = $cCard; $lvFans.ForeColor = $cText; $lvFans.BorderStyle = 'FixedSingle'
-            [void]$lvFans.Columns.Add('Header', 340); [void]$lvFans.Columns.Add('Speed', 200)
+            $lvFans.BackColor = $cCard; $lvFans.ForeColor = $cText; $lvFans.BorderStyle = 'FixedSingle'; $lvFans.OwnerDraw = $true
+            [void]$lvFans.Columns.Add('Header', 340); [void]$lvFans.Columns.Add('Speed', 216)
+            $lvFans.Add_DrawColumnHeader({
+                param($s, $e)
+                $b = New-Object Drawing.SolidBrush($cAlt); $e.Graphics.FillRectangle($b, $e.Bounds); $b.Dispose()
+                $p = New-Object Drawing.Pen($cLine); $e.Graphics.DrawLine($p, $e.Bounds.Left, $e.Bounds.Bottom - 1, $e.Bounds.Right, $e.Bounds.Bottom - 1); $p.Dispose()
+                $tb = New-Object Drawing.SolidBrush($cDim)
+                $e.Graphics.DrawString($e.Header.Text, $fSub, $tb, $e.Bounds.X + 8, $e.Bounds.Y + 4)
+                $tb.Dispose()
+            })
+            $lvFans.Add_DrawItem({ param($s, $e); $e.DrawDefault = $false })
+            $lvFans.Add_DrawSubItem({
+                param($s, $e)
+                $sel = $e.Item.Selected
+                $bg = New-Object Drawing.SolidBrush($(if ($sel) { [Drawing.Color]::FromArgb(30, 42, 56) } else { $cCard }))
+                $e.Graphics.FillRectangle($bg, $e.Bounds); $bg.Dispose()
+                $fg = New-Object Drawing.SolidBrush($(if ($sel) { $cCyan } else { $cText }))
+                $e.Graphics.DrawString($e.SubItem.Text, $fBody, $fg, $e.Bounds.X + 8, $e.Bounds.Y + 4)
+                $fg.Dispose()
+            })
             foreach ($f in $st.Fans) {
                 $it = New-Object Windows.Forms.ListViewItem($f.Name)
                 [void]$it.SubItems.Add(('{0:N0} rpm' -f [double]$f.Value))
