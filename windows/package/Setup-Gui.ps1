@@ -107,6 +107,23 @@ function Start-LoopMedicGui {
         $b.Cursor = [Windows.Forms.Cursors]::Hand
         return $b
     }
+    function New-Box($x, $y, $w, $txt, $pw = $false) {
+        $wrap = New-Object Windows.Forms.Panel
+        $wrap.SetBounds($x, $y, $w, 24)
+        $wrap.BackColor = $cLine
+        $inner = New-Object Windows.Forms.Panel
+        $inner.SetBounds(1, 1, $w - 2, 22)
+        $inner.BackColor = $cCard
+        $wrap.Controls.Add($inner)
+        $tb = New-Object Windows.Forms.TextBox
+        $tb.SetBounds(6, 3, $w - 14, 18)
+        $tb.BorderStyle = 'None'
+        $tb.BackColor = $cCard; $tb.ForeColor = $cText; $tb.Text = $txt
+        if ($pw) { $tb.UseSystemPasswordChar = $true }
+        $inner.Controls.Add($tb)
+        $body.Controls.Add($wrap)
+        return $tb
+    }
 
     $btnBack = New-Btn 'Back' 388 90 $false
     $btnNext = New-Btn 'Next' 488 104 $true
@@ -318,9 +335,8 @@ function Start-LoopMedicGui {
             $body.Controls.Add($lCpu)
 
             $lLim = New-Object Windows.Forms.Label; $lLim.SetBounds(0, 52, 220, 22); $lLim.Text = 'CPU limit (60-105 C, e.g. 85):'
-            $txtLimit = New-Object Windows.Forms.TextBox; $txtLimit.SetBounds(225, 49, 90, 24)
-            $txtLimit.BackColor = $cCard; $txtLimit.ForeColor = $cText; $txtLimit.Text = "$sugTrip"
-            $body.Controls.AddRange(@($lLim, $txtLimit))
+            $txtLimit = New-Box 225 49 90 "$sugTrip"
+            $body.Controls.Add($lLim)
 
             $lPick = New-Object Windows.Forms.Label; $lPick.SetBounds(0, 88, 220, 22); $lPick.Text = 'Or pick CPU family from table:'
             $cmbChips = New-Object Windows.Forms.ComboBox; $cmbChips.SetBounds(225, 85, 320, 24)
@@ -344,28 +360,32 @@ function Start-LoopMedicGui {
         }
         elseif ($n -eq 5) {
             $lblStep.Text = 'Step 5 of 6 - Optional Alerts (ntfy, Discord, Email)'
+            function Add-Hint($x, $y, $w, $t) { $l = New-Object Windows.Forms.Label; $l.SetBounds($x, $y, $w, 15); $l.Font = $fSub; $l.ForeColor = $cDim; $l.Text = $t; $body.Controls.Add($l) }
             $chkNtfy = New-Object Windows.Forms.CheckBox; $chkNtfy.SetBounds(0, 0, 560, 22); $chkNtfy.Text = 'ntfy phone push (free, no account - install ntfy app and subscribe to topic)'; $chkNtfy.Font = $fBold
-            $txtNtfySrv = New-Object Windows.Forms.TextBox; $txtNtfySrv.SetBounds(20, 26, 200, 22); $txtNtfySrv.BackColor = $cCard; $txtNtfySrv.ForeColor = $cText; $txtNtfySrv.Text = 'https://ntfy.sh'
-            $txtNtfyTopic = New-Object Windows.Forms.TextBox; $txtNtfyTopic.SetBounds(228, 26, 220, 22); $txtNtfyTopic.BackColor = $cCard; $txtNtfyTopic.ForeColor = $cText
-            $btnGen = New-Btn 'Random topic' 456 104 $false; $btnGen.Top = 24; $btnGen.Height = 24
+            Add-Hint 20 22 190 'Server'; Add-Hint 228 22 200 'Topic'
+            $txtNtfySrv = New-Box 20 38 200 'https://ntfy.sh'
+            $txtNtfyTopic = New-Box 228 38 220 ''
+            $btnGen = New-Btn 'Random topic' 456 104 $false; $btnGen.Top = 37; $btnGen.Height = 25
             $btnGen.Add_Click({ $ui.txtNtfyTopic.Text = 'loopmedic-' + [guid]::NewGuid().ToString('N').Substring(0, 12); $ui.chkNtfy.Checked = $true })
-            $body.Controls.AddRange(@($chkNtfy, $txtNtfySrv, $txtNtfyTopic, $btnGen))
+            $body.Controls.AddRange(@($chkNtfy, $btnGen))
 
-            $chkDisc = New-Object Windows.Forms.CheckBox; $chkDisc.SetBounds(0, 62, 560, 22); $chkDisc.Text = 'Discord webhook URL'; $chkDisc.Font = $fBold
-            $txtDiscUrl = New-Object Windows.Forms.TextBox; $txtDiscUrl.SetBounds(20, 88, 540, 22); $txtDiscUrl.BackColor = $cCard; $txtDiscUrl.ForeColor = $cText
-            $body.Controls.AddRange(@($chkDisc, $txtDiscUrl))
+            $chkDisc = New-Object Windows.Forms.CheckBox; $chkDisc.SetBounds(0, 72, 560, 22); $chkDisc.Text = 'Discord webhook URL'; $chkDisc.Font = $fBold
+            $txtDiscUrl = New-Box 20 96 540 ''
+            $body.Controls.Add($chkDisc)
 
-            $chkSmtp = New-Object Windows.Forms.CheckBox; $chkSmtp.SetBounds(0, 124, 560, 22); $chkSmtp.Text = 'Email (SMTP)'; $chkSmtp.Font = $fBold
-            $txtServer = New-Object Windows.Forms.TextBox; $txtServer.SetBounds(20, 150, 200, 22); $txtServer.BackColor = $cCard; $txtServer.ForeColor = $cText; $txtServer.Text = 'smtp.gmail.com'
-            $txtPort = New-Object Windows.Forms.TextBox; $txtPort.SetBounds(228, 150, 60, 22); $txtPort.BackColor = $cCard; $txtPort.ForeColor = $cText; $txtPort.Text = '587'
-            $txtUser = New-Object Windows.Forms.TextBox; $txtUser.SetBounds(296, 150, 264, 22); $txtUser.BackColor = $cCard; $txtUser.ForeColor = $cText
-            $txtPass = New-Object Windows.Forms.TextBox; $txtPass.SetBounds(20, 180, 200, 22); $txtPass.BackColor = $cCard; $txtPass.ForeColor = $cText; $txtPass.UseSystemPasswordChar = $true
-            $txtTo = New-Object Windows.Forms.TextBox; $txtTo.SetBounds(228, 180, 332, 22); $txtTo.BackColor = $cCard; $txtTo.ForeColor = $cText
-            $chkMonthly = New-Object Windows.Forms.CheckBox; $chkMonthly.SetBounds(20, 210, 400, 22); $chkMonthly.Text = 'Also send monthly 6-line checkup report'
-            $body.Controls.AddRange(@($chkSmtp, $txtServer, $txtPort, $txtUser, $txtPass, $txtTo, $chkMonthly))
+            $chkSmtp = New-Object Windows.Forms.CheckBox; $chkSmtp.SetBounds(0, 130, 560, 22); $chkSmtp.Text = 'Email (SMTP)'; $chkSmtp.Font = $fBold
+            Add-Hint 20 152 180 'SMTP server'; Add-Hint 228 152 55 'Port'; Add-Hint 296 152 200 'Username'
+            $txtServer = New-Box 20 168 200 'smtp.gmail.com'
+            $txtPort = New-Box 228 168 60 '587'
+            $txtUser = New-Box 296 168 264 ''
+            Add-Hint 20 196 180 'Password / app password'; Add-Hint 228 196 240 'Send alerts to (blank = username)'
+            $txtPass = New-Box 20 212 200 '' $true
+            $txtTo = New-Box 228 212 332 ''
+            $chkMonthly = New-Object Windows.Forms.CheckBox; $chkMonthly.SetBounds(20, 244, 400, 22); $chkMonthly.Text = 'Also send monthly 6-line checkup report'
+            $body.Controls.AddRange(@($chkSmtp, $chkMonthly))
 
-            $btnTestAlert = New-Btn 'Send test alert' 0 140 $false; $btnTestAlert.Top = 246
-            $lblAlertRes = New-Object Windows.Forms.Label; $lblAlertRes.SetBounds(150, 250, 410, 44); $lblAlertRes.ForeColor = $cDim
+            $btnTestAlert = New-Btn 'Send test alert' 0 140 $false; $btnTestAlert.Top = 276
+            $lblAlertRes = New-Object Windows.Forms.Label; $lblAlertRes.SetBounds(150, 280, 410, 44); $lblAlertRes.ForeColor = $cDim
             $btnTestAlert.Add_Click({
                 $d = Build-MailDoc
                 $td = Join-Path ([IO.Path]::GetTempPath()) ('LoopMedic-mail-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
