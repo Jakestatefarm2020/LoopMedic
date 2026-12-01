@@ -34,6 +34,11 @@ function Start-LoopMedicGui {
     $fBold  = New-Object Drawing.Font('Segoe UI Semibold', 12.5, [Drawing.FontStyle]::Regular, [Drawing.GraphicsUnit]::Pixel)
     $fMono  = New-Object Drawing.Font('Consolas', 11.5, [Drawing.FontStyle]::Regular, [Drawing.GraphicsUnit]::Pixel)
 
+    try {
+        Add-Type -MemberDefinition '[DllImport("shell32.dll")] public static extern int SetCurrentProcessExplicitAppUserModelID([MarshalAs(UnmanagedType.LPWStr)] string id);' -Name Sh -Namespace LmSetup -ErrorAction SilentlyContinue
+        [LmSetup.Sh]::SetCurrentProcessExplicitAppUserModelID('LoopMedic.Setup') | Out-Null
+    } catch { }
+
     $form = New-Object Windows.Forms.Form
     $form.Text = if ($Mock) { 'LoopMedic Setup (Mock Preview - Live Sensors)' } else { 'LoopMedic Setup' }
     $form.Size = New-Object Drawing.Size(620, 500)
