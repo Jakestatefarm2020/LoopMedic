@@ -3,7 +3,15 @@ LoopMedic GUI Setup Wizard (WinForms, Carbon theme) - dot-sourced by Setup-LoopM
 Follows all setup UX rules: one setting per step, no express/auto-accept, live fastest-first fan list.
 #>
 function Start-LoopMedicGui {
-    param([string]$Here)
+    param([string]$Here, [switch]$Mock)
+
+    function Find-Asset([string]$rel) {
+        $p1 = Join-Path $Here $rel
+        if (Test-Path $p1) { return $p1 }
+        $p2 = Join-Path (Split-Path $Here) $rel
+        if (Test-Path $p2) { return $p2 }
+        return $p1
+    }
 
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
@@ -27,7 +35,7 @@ function Start-LoopMedicGui {
     $fMono  = New-Object Drawing.Font('Consolas', 11.5, [Drawing.FontStyle]::Regular, [Drawing.GraphicsUnit]::Pixel)
 
     $form = New-Object Windows.Forms.Form
-    $form.Text = 'LoopMedic Setup'
+    $form.Text = if ($Mock) { 'LoopMedic Setup (Mock Preview - Live Sensors)' } else { 'LoopMedic Setup' }
     $form.Size = New-Object Drawing.Size(620, 500)
     $form.StartPosition = 'CenterScreen'
     $form.FormBorderStyle = 'FixedDialog'
@@ -120,7 +128,7 @@ function Start-LoopMedicGui {
     # Helper to probe sensors once PawnIO + build are ready
     function Ensure-Sensors {
         if ($st.Lhm) { return }
-        Add-Type -Path (Join-Path $Here 'lhm\LibreHardwareMonitorLib.dll')
+        Add-Type -Path (Find-Asset 'lhm\LibreHardwareMonitorLib.dll')
         $c = New-Object LibreHardwareMonitor.Hardware.Computer
         $c.IsCpuEnabled = $true; $c.IsMotherboardEnabled = $true; $c.IsControllerEnabled = $false
         $c.Open()
@@ -142,44 +150,46 @@ function Start-LoopMedicGui {
         return $l
     }
 
+    $ui = @{}
     $fanTimer = New-Object Windows.Forms.Timer
     $fanTimer.Interval = 1000
-
-    # Controls shared across pages
-    $p1Log = $null; $p1InstallPawn = $null
-    $rbAio = $null; $rbAir = $null
-    $lvFans = $null; $chkNoPump = $null; $lblFanWarn = $null
-    $txtLimit = $null; $cmbChips = $null; $chkEarly = $null
-    $chkSmtp = $null; $txtServer = $null; $txtPort = $null; $txtUser = $null; $txtPass = $null; $txtTo = $null; $chkMonthly = $null
-    $chkNtfy = $null; $txtNtfySrv = $null; $txtNtfyTopic = $null
-    $chkDisc = $null; $txtDiscUrl = $null; $lblAlertRes = $null
-    $p6Log = $null
+    $fanTimer.Add_Tick({
+        try {
+            if ($st.Page -ne 3 -or -not $ui.lvFans -or -not $st.Lhm) { return }
+            $null = Get-LhmSensors $st.Lhm
+            $lv = $ui.lvFans
+            for ($i = 0; $i -lt $lv.Items.Count; $i++) {
+                $f = $lv.Items[$i].Tag
+                $lv.Items[$i].SubItems[1].Text = ('{0:N0} rpm' -f [double]$f.Value)
+            }
+        } catch { }
+    })
 
     function Build-MailDoc {
         $d = [ordered]@{
             _read_me = 'LoopMedic alerts. Edit as administrator; LoopMedic picks up changes within seconds.'
-            Enabled = $chkSmtp.Checked
-            Server = $txtServer.Text.Trim()
-            Port = $(try { [int]$txtPort.Text.Trim() } catch { 587 })
+            Enabled = $ui.chkSmtp.Checked
+            Server = $ui.txtServer.Text.Trim()
+            Port = $(try { [int]$ui.txtPort.Text.Trim() } catch { 587 })
             Security = 'starttls'
-            Username = $txtUser.Text.Trim()
+            Username = $ui.txtUser.Text.Trim()
             Password = ''
-            PasswordProtected = $(if ($chkSmtp.Checked -and $txtPass.Text) {
-                [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($txtPass.Text), [Text.Encoding]::UTF8.GetBytes('LoopMedic mail v1'), 'LocalMachine'))
+            PasswordProtected = $(if ($ui.chkSmtp.Checked -and $ui.txtPass.Text) {
+                [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($ui.txtPass.Text), [Text.Encoding]::UTF8.GetBytes('LoopMedic mail v1'), 'LocalMachine'))
             } else { '' })
-            From = $txtUser.Text.Trim()
-            To = $(if ($txtTo.Text.Trim()) { $txtTo.Text.Trim() } else { $txtUser.Text.Trim() })
-            MonthlyCheckup = $chkMonthly.Checked
-            NtfyEnabled = $chkNtfy.Checked
-            NtfyServer = $(if ($txtNtfySrv.Text.Trim()) { $txtNtfySrv.Text.Trim() } else { 'https://ntfy.sh' })
+            From = $ui.txtUser.Text.Trim()
+            To = $(if ($ui.txtTo.Text.Trim()) { $ui.txtTo.Text.Trim() } else { $ui.txtUser.Text.Trim() })
+            MonthlyCheckup = $ui.chkMonthly.Checked
+            NtfyEnabled = $ui.chkNtfy.Checked
+            NtfyServer = $(if ($ui.txtNtfySrv.Text.Trim()) { $ui.txtNtfySrv.Text.Trim() } else { 'https://ntfy.sh' })
             NtfyTopic = ''
-            NtfyTopicProtected = $(if ($chkNtfy.Checked -and $txtNtfyTopic.Text.Trim()) {
-                [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($txtNtfyTopic.Text.Trim()), [Text.Encoding]::UTF8.GetBytes('LoopMedic mail v1'), 'LocalMachine'))
+            NtfyTopicProtected = $(if ($ui.chkNtfy.Checked -and $ui.txtNtfyTopic.Text.Trim()) {
+                [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($ui.txtNtfyTopic.Text.Trim()), [Text.Encoding]::UTF8.GetBytes('LoopMedic mail v1'), 'LocalMachine'))
             } else { '' })
-            DiscordEnabled = $chkDisc.Checked
+            DiscordEnabled = $ui.chkDisc.Checked
             DiscordWebhook = ''
-            DiscordWebhookProtected = $(if ($chkDisc.Checked -and $txtDiscUrl.Text.Trim()) {
-                [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($txtDiscUrl.Text.Trim()), [Text.Encoding]::UTF8.GetBytes('LoopMedic mail v1'), 'LocalMachine'))
+            DiscordWebhookProtected = $(if ($ui.chkDisc.Checked -and $ui.txtDiscUrl.Text.Trim()) {
+                [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($ui.txtDiscUrl.Text.Trim()), [Text.Encoding]::UTF8.GetBytes('LoopMedic mail v1'), 'LocalMachine'))
             } else { '' })
         }
         return $d
@@ -203,51 +213,35 @@ function Start-LoopMedicGui {
             $p1Log.Multiline = $true; $p1Log.ReadOnly = $true; $p1Log.ScrollBars = 'Vertical'
             $p1Log.BackColor = $cCard; $p1Log.ForeColor = $cText; $p1Log.BorderStyle = 'FixedSingle'; $p1Log.Font = $fMono
             $body.Controls.Add($p1Log)
+            $ui.p1Log = $p1Log
 
             $p1InstallPawn = New-Btn 'Install PawnIO' 0 150 $false
             $p1InstallPawn.Top = 290; $p1InstallPawn.Visible = $false
             $p1InstallPawn.Add_Click({
-                $bundled = Join-Path $Here 'pawnio\PawnIO_setup.exe'
+                $bundled = Find-Asset 'pawnio\PawnIO_setup.exe'
                 if (Test-Path $bundled) {
                     $sig = Get-AuthenticodeSignature $bundled
                     if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match 'CN=namazso\.eu') {
-                        $p1Log.AppendText("Running included PawnIO installer (signature verified)...`r`n")
+                        $ui.p1Log.AppendText("Running included PawnIO installer (signature verified)...`r`n")
                         $p = Start-Process -FilePath $bundled -ArgumentList '-install', '-silent' -Wait -PassThru
                         if ($p.ExitCode -eq 3010) {
-                            $p1Log.AppendText("PawnIO installed; Windows wants a restart. Restart and run Install.bat again.`r`n")
+                            $ui.p1Log.AppendText("PawnIO installed; Windows wants a restart. Restart and run Install.bat again.`r`n")
                             return
                         }
                     }
                 }
                 $pawn = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO' -ErrorAction SilentlyContinue
                 if ($pawn) {
-                    $st.PawnOk = $true; $p1InstallPawn.Visible = $false; $btnNext.Enabled = $true
-                    $p1Log.AppendText("PawnIO $($pawn.DisplayVersion) installed.`r`n")
+                    $st.PawnOk = $true; $ui.p1InstallPawn.Visible = $false; $btnNext.Enabled = $true
+                    $ui.p1Log.AppendText("PawnIO $($pawn.DisplayVersion) installed.`r`n")
                 }
             })
             $body.Controls.Add($p1InstallPawn)
-
-            $form.Add_Shown({
-                if ($st.Built) { return }
-                $p1Log.AppendText("Unblocking files and building LoopMedic...`r`n")
-                [Windows.Forms.Application]::DoEvents()
-                Get-ChildItem $Here -Recurse -File | Unblock-File
-                & (Join-Path $Here 'build.ps1') | Out-Null
-                if ((Test-Path (Join-Path $Here 'bin\LoopMedic.exe')) -and (Test-Path (Join-Path $Here 'bin\LoopMedicTray.exe'))) {
-                    $st.Built = $true
-                    $p1Log.AppendText("Built bin\LoopMedic.exe and bin\LoopMedicTray.exe.`r`n")
-                } else {
-                    $p1Log.AppendText("Build failed.`r`n"); $btnNext.Enabled = $false; return
-                }
-                $pawn = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO' -ErrorAction SilentlyContinue
-                if ($pawn) {
-                    $st.PawnOk = $true
-                    $p1Log.AppendText("PawnIO $($pawn.DisplayVersion) is installed.`r`n")
-                } else {
-                    $btnNext.Enabled = $false; $p1InstallPawn.Visible = $true
-                    $p1Log.AppendText("PawnIO is not installed. Click 'Install PawnIO' below.`r`n")
-                }
-            })
+            $ui.p1InstallPawn = $p1InstallPawn
+            if ($st.Built) {
+                $p1Log.AppendText("Build ready.`r`n")
+                if ($st.PawnOk) { $p1Log.AppendText("PawnIO is installed.`r`n") }
+            }
         }
         elseif ($n -eq 2) {
             Ensure-Sensors
@@ -260,6 +254,7 @@ function Start-LoopMedicGui {
             $rbAir = New-Object Windows.Forms.RadioButton; $rbAir.SetBounds(10, 78, 540, 30)
             $rbAir.Text = 'An air cooler (a heatsink with a fan)'; $rbAir.Checked = $st.Air
             $body.Controls.AddRange(@($rbAio, $rbAir))
+            $ui.rbAio = $rbAio; $ui.rbAir = $rbAir
         }
         elseif ($n -eq 3) {
             $lblStep.Text = if ($st.Air) { 'Step 3 of 6 - Pick Your CPU Fan (Live)' } else { 'Step 3 of 6 - Pick Your Pump (Live)' }
@@ -306,21 +301,13 @@ function Start-LoopMedicGui {
 
             $lblFanWarn = New-Object Windows.Forms.Label; $lblFanWarn.SetBounds(0, 294, 560, 34); $lblFanWarn.ForeColor = $cAmber
             $body.Controls.Add($lblFanWarn)
-
-            $fanTimer.Add_Tick({
-                try {
-                    $null = Get-LhmSensors $st.Lhm
-                    for ($i = 0; $i -lt $lvFans.Items.Count; $i++) {
-                        $f = $lvFans.Items[$i].Tag
-                        $lvFans.Items[$i].SubItems[1].Text = ('{0:N0} rpm' -f [double]$f.Value)
-                    }
-                } catch { }
-            })
+            $ui.lvFans = $lvFans; $ui.chkNoPump = $chkNoPump; $ui.lblFanWarn = $lblFanWarn
             $fanTimer.Start()
         }
         elseif ($n -eq 4) {
             $lblStep.Text = 'Step 4 of 6 - CPU Temperature Limit & Early Warning'
-            $limits = Get-Content (Join-Path $Here 'cpu-limits.json') -Raw | ConvertFrom-Json
+            $limits = Get-Content (Find-Asset 'cpu-limits.json') -Raw | ConvertFrom-Json
+            $st.Limits = $limits
             $match = $limits.chips | Where-Object { $st.CpuHw.Name -match $_.match } | Select-Object -First 1
             $sugTrip = if ($match) { if ($match.runsAtLimit) { [double]$match.tjmax } else { [double]$match.tjmax - 5 } } else { [double]$limits.fallbackTripC }
             $st.HotSec = if ($match -and $match.runsAtLimit -and $match.hotSeconds) { [int]$match.hotSeconds } else { 30 }
@@ -342,9 +329,9 @@ function Start-LoopMedicGui {
             foreach ($ch in $limits.chips) { [void]$cmbChips.Items.Add("$($ch.family) (Tjmax $($ch.tjmax) C)") }
             $cmbChips.SelectedIndex = 0
             $cmbChips.Add_SelectedIndexChanged({
-                if ($cmbChips.SelectedIndex -gt 0) {
-                    $ch = $limits.chips[$cmbChips.SelectedIndex - 1]
-                    $txtLimit.Text = if ($ch.runsAtLimit) { "$($ch.tjmax)" } else { "$([double]$ch.tjmax - 5)" }
+                if ($ui.cmbChips.SelectedIndex -gt 0) {
+                    $ch = $st.Limits.chips[$ui.cmbChips.SelectedIndex - 1]
+                    $ui.txtLimit.Text = if ($ch.runsAtLimit) { "$($ch.tjmax)" } else { "$([double]$ch.tjmax - 5)" }
                 }
             })
             $body.Controls.AddRange(@($lPick, $cmbChips))
@@ -353,6 +340,7 @@ function Start-LoopMedicGui {
             $chkEarly.Text = "Turn on experimental early warning (learns baseline over 5 days; warns if pump slows 12%)"
             $chkEarly.Checked = $st.Early
             $body.Controls.Add($chkEarly)
+            $ui.txtLimit = $txtLimit; $ui.cmbChips = $cmbChips; $ui.chkEarly = $chkEarly
         }
         elseif ($n -eq 5) {
             $lblStep.Text = 'Step 5 of 6 - Optional Alerts (ntfy, Discord, Email)'
@@ -360,7 +348,7 @@ function Start-LoopMedicGui {
             $txtNtfySrv = New-Object Windows.Forms.TextBox; $txtNtfySrv.SetBounds(20, 26, 200, 22); $txtNtfySrv.BackColor = $cCard; $txtNtfySrv.ForeColor = $cText; $txtNtfySrv.Text = 'https://ntfy.sh'
             $txtNtfyTopic = New-Object Windows.Forms.TextBox; $txtNtfyTopic.SetBounds(228, 26, 220, 22); $txtNtfyTopic.BackColor = $cCard; $txtNtfyTopic.ForeColor = $cText
             $btnGen = New-Btn 'Random topic' 456 104 $false; $btnGen.Top = 24; $btnGen.Height = 24
-            $btnGen.Add_Click({ $txtNtfyTopic.Text = 'loopmedic-' + [guid]::NewGuid().ToString('N').Substring(0, 12); $chkNtfy.Checked = $true })
+            $btnGen.Add_Click({ $ui.txtNtfyTopic.Text = 'loopmedic-' + [guid]::NewGuid().ToString('N').Substring(0, 12); $ui.chkNtfy.Checked = $true })
             $body.Controls.AddRange(@($chkNtfy, $txtNtfySrv, $txtNtfyTopic, $btnGen))
 
             $chkDisc = New-Object Windows.Forms.CheckBox; $chkDisc.SetBounds(0, 62, 560, 22); $chkDisc.Text = 'Discord webhook URL'; $chkDisc.Font = $fBold
@@ -383,13 +371,18 @@ function Start-LoopMedicGui {
                 $td = Join-Path ([IO.Path]::GetTempPath()) ('LoopMedic-mail-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
                 New-Item -ItemType Directory -Force $td | Out-Null
                 $d | ConvertTo-Json | Set-Content (Join-Path $td 'mail.json') -Encoding UTF8
-                $res = & (Join-Path $Here 'bin\LoopMedic.exe') --test-mail --root $td --no-eventlog 2>&1 | Out-String
+                $res = & (Find-Asset 'bin\LoopMedic.exe') --test-mail --root $td --no-eventlog 2>&1 | Out-String
                 $code = $LASTEXITCODE
                 Remove-Item $td -Recurse -Force -ErrorAction SilentlyContinue
-                $lblAlertRes.ForeColor = if ($code -eq 0) { $cGreen } else { $cAmber }
-                $lblAlertRes.Text = $res.Trim()
+                $ui.lblAlertRes.ForeColor = if ($code -eq 0) { $cGreen } else { $cAmber }
+                $ui.lblAlertRes.Text = $res.Trim()
             })
             $body.Controls.AddRange(@($btnTestAlert, $lblAlertRes))
+            $ui.chkNtfy = $chkNtfy; $ui.txtNtfySrv = $txtNtfySrv; $ui.txtNtfyTopic = $txtNtfyTopic
+            $ui.chkDisc = $chkDisc; $ui.txtDiscUrl = $txtDiscUrl
+            $ui.chkSmtp = $chkSmtp; $ui.txtServer = $txtServer; $ui.txtPort = $txtPort
+            $ui.txtUser = $txtUser; $ui.txtPass = $txtPass; $ui.txtTo = $txtTo; $ui.chkMonthly = $chkMonthly
+            $ui.lblAlertRes = $lblAlertRes
         }
         elseif ($n -eq 6) {
             $lblStep.Text = 'Step 6 of 6 - Run Safe Test & Install'
@@ -400,45 +393,55 @@ function Start-LoopMedicGui {
             $p6Log.Multiline = $true; $p6Log.ReadOnly = $true; $p6Log.ScrollBars = 'Vertical'
             $p6Log.BackColor = $cCard; $p6Log.ForeColor = $cText; $p6Log.BorderStyle = 'FixedSingle'; $p6Log.Font = $fMono
             $body.Controls.Add($p6Log)
+            $ui.p6Log = $p6Log
         }
     }
 
     $btnBack.Add_Click({ if ($st.Page -gt 1) { Show-Page ($st.Page - 1) } })
     $btnNext.Add_Click({
         if ($st.Page -eq 1) { Show-Page 2; return }
-        if ($st.Page -eq 2) { $st.Air = $rbAir.Checked; Show-Page 3; return }
+        if ($st.Page -eq 2) { $st.Air = $ui.rbAir.Checked; Show-Page 3; return }
         if ($st.Page -eq 3) {
-            if ($chkNoPump.Checked) { $st.PumpId = ''; $st.PumpName = '' }
-            elseif ($lvFans.SelectedItems.Count -gt 0) {
-                $f = $lvFans.SelectedItems[0].Tag
+            if ($ui.chkNoPump.Checked) { $st.PumpId = ''; $st.PumpName = '' }
+            elseif ($ui.lvFans.SelectedItems.Count -gt 0) {
+                $f = $ui.lvFans.SelectedItems[0].Tag
                 $v = [double]$f.Value
-                if (-not $st.Air -and $v -lt 500) { $lblFanWarn.Text = 'That sensor reads under 500 rpm - pick your pump header or check temperature-only.'; return }
-                if ($st.Air -and $v -le 150) { $lblFanWarn.Text = 'That fan reads 0 rpm - pick a spinning CPU fan or check temperature-only.'; return }
+                if (-not $st.Air -and $v -lt 500) { $ui.lblFanWarn.Text = 'That sensor reads under 500 rpm - pick your pump header or check temperature-only.'; return }
+                if ($st.Air -and $v -le 150) { $ui.lblFanWarn.Text = 'That fan reads 0 rpm - pick a spinning CPU fan or check temperature-only.'; return }
                 $st.PumpId = $f.Identifier.ToString(); $st.PumpName = $f.Name; $st.PumpRpm = $v
             }
             Show-Page 4; return
         }
         if ($st.Page -eq 4) {
-            $v = -1; $num = $txtLimit.Text.Trim() -replace '\s*[cC]$', ''
+            $v = -1; $num = $ui.txtLimit.Text.Trim() -replace '\s*[cC]$', ''
             if (-not ([int]::TryParse($num, [ref]$v) -and $v -ge 60 -and $v -le 105)) {
                 [Windows.Forms.MessageBox]::Show('Enter a CPU temperature limit between 60 and 105 C.', 'LoopMedic Setup') | Out-Null
                 return
             }
-            $st.MaxTemp = $v; $st.Early = $chkEarly.Checked
+            $st.MaxTemp = $v; $st.Early = $ui.chkEarly.Checked
             Show-Page 5; return
         }
         if ($st.Page -eq 5) {
-            $mailHere = Join-Path $Here 'mail.json'
-            if ($chkSmtp.Checked -or $chkNtfy.Checked -or $chkDisc.Checked) {
-                (Build-MailDoc) | ConvertTo-Json | Set-Content $mailHere -Encoding UTF8
-            } else { Remove-Item $mailHere -Force -ErrorAction SilentlyContinue }
+            if (-not $Mock) {
+                $mailHere = Join-Path $Here 'mail.json'
+                if ($ui.chkSmtp.Checked -or $ui.chkNtfy.Checked -or $ui.chkDisc.Checked) {
+                    (Build-MailDoc) | ConvertTo-Json | Set-Content $mailHere -Encoding UTF8
+                } else { Remove-Item $mailHere -Force -ErrorAction SilentlyContinue }
+            }
             Show-Page 6; return
         }
         if ($st.Page -eq 6) {
             if ($st.Installed) { $form.Close(); return }
             $btnBack.Enabled = $false; $btnNext.Enabled = $false
-            $cfgPath = Join-Path $Here 'config.json'
-            $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
+            $cfgSrc = Find-Asset 'config.template.json'
+            if (-not (Test-Path $cfgSrc)) { $cfgSrc = Find-Asset 'config.json' }
+            $cfgOutDir = if ($Mock) {
+                $md = Join-Path ([IO.Path]::GetTempPath()) ('LoopMedic-mock-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+                New-Item -ItemType Directory -Force $md | Out-Null
+                $md
+            } else { $Here }
+            $cfgPath = Join-Path $cfgOutDir 'config.json'
+            $cfg = Get-Content $cfgSrc -Raw | ConvertFrom-Json
             $cfg.PumpSensorId = $st.PumpId
             $cfg.CpuTempSensorId = if ($st.CpuTemp) { $st.CpuTemp.Identifier.ToString() } else { '' }
             $cfg.CpuMaxTempC = $st.MaxTemp
@@ -449,12 +452,12 @@ function Start-LoopMedicGui {
             $cfg | Add-Member -NotePropertyName CpuName -NotePropertyValue ([string]$st.CpuHw.Name) -Force
             $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding UTF8
 
-            $p6Log.AppendText("Running safe dry-run test...`r`n")
+            $ui.p6Log.AppendText("Running safe dry-run test...`r`n")
             [Windows.Forms.Application]::DoEvents()
-            $guard = Join-Path $Here 'bin\LoopMedic.exe'
+            $guard = Find-Asset 'bin\LoopMedic.exe'
             $testRoot = Join-Path ([IO.Path]::GetTempPath()) ('LoopMedic-setup-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
             New-Item -ItemType Directory -Force $testRoot | Out-Null
-            Copy-Item $cfgPath, (Join-Path $Here 'cpu-limits.json') $testRoot
+            Copy-Item $cfgPath, (Find-Asset 'cpu-limits.json') $testRoot
             try {
                 if ($st.PumpId) {
                     $proc = Start-Process -FilePath $guard -ArgumentList '--worker', '--root', $testRoot, '--dry-run', '--no-eventlog', '--simulate-pump', '0', '--simulate-healthy', '22', '--duration', '70' -NoNewWindow -PassThru
@@ -462,20 +465,55 @@ function Start-LoopMedicGui {
                     Start-Sleep -Seconds 2
                     $tl = Get-Content (Join-Path $testRoot 'loopmedic.log') -Raw -ErrorAction SilentlyContinue
                     if (-not ($tl -match 'DRY RUN - trip' -and $tl -match 'WOULD POWER OFF NOW')) {
-                        $p6Log.AppendText("TEST FAILED - not installing. See $testRoot`r`n"); $btnBack.Enabled = $true; $btnNext.Enabled = $true; return
+                        $ui.p6Log.AppendText("TEST FAILED - not installing. See $testRoot`r`n"); $btnBack.Enabled = $true; $btnNext.Enabled = $true; return
                     }
-                    $p6Log.AppendText("TEST PASSED: LoopMedic reacted to a stopped cooler.`r`n")
+                    $ui.p6Log.AppendText("TEST PASSED: LoopMedic reacted to a stopped cooler.`r`n")
                 } else {
                     & $guard --worker --root $testRoot --once --no-eventlog | Out-Null
                 }
             } finally { Remove-Item $testRoot -Recurse -Force -ErrorAction SilentlyContinue }
 
-            $p6Log.AppendText("Installing service and tray icon...`r`n")
+            if ($Mock) {
+                $st.Installed = $true
+                $ui.p6Log.AppendText("Mock install complete! Saved preview config to $cfgPath (your live LoopMedic install was NOT touched).`r`n")
+                $btnNext.Text = 'Finish'; $btnNext.Enabled = $true
+                return
+            }
+            $ui.p6Log.AppendText("Installing service and tray icon...`r`n")
             [Windows.Forms.Application]::DoEvents()
-            & (Join-Path $Here 'Install-LoopMedic.ps1') | Out-Null
+            & (Find-Asset 'Install-LoopMedic.ps1') | Out-Null
             $st.Installed = $true
-            $p6Log.AppendText("Done. LoopMedic is running (look for the green shield in the system tray).`r`n")
+            $ui.p6Log.AppendText("Done. LoopMedic is running (look for the green shield in the system tray).`r`n")
             $btnNext.Text = 'Finish'; $btnNext.Enabled = $true
+        }
+    })
+
+    $form.Add_Shown({
+        if ($st.Built) { return }
+        $exe = Find-Asset 'bin\LoopMedic.exe'
+        $tray = Find-Asset 'bin\LoopMedicTray.exe'
+        if ($Mock -and (Test-Path $exe) -and (Test-Path $tray)) {
+            $st.Built = $true
+            $ui.p1Log.AppendText("Mock mode: using existing LoopMedic.exe and LoopMedicTray.exe.`r`n")
+        } else {
+            $ui.p1Log.AppendText("Unblocking files and building LoopMedic...`r`n")
+            [Windows.Forms.Application]::DoEvents()
+            Get-ChildItem $Here -Recurse -File | Unblock-File
+            & (Find-Asset 'build.ps1') | Out-Null
+            if ((Test-Path $exe) -and (Test-Path $tray)) {
+                $st.Built = $true
+                $ui.p1Log.AppendText("Built bin\LoopMedic.exe and bin\LoopMedicTray.exe.`r`n")
+            } else {
+                $ui.p1Log.AppendText("Build failed.`r`n"); $btnNext.Enabled = $false; return
+            }
+        }
+        $pawn = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO' -ErrorAction SilentlyContinue
+        if ($pawn) {
+            $st.PawnOk = $true
+            $ui.p1Log.AppendText("PawnIO $($pawn.DisplayVersion) is installed.`r`n")
+        } else {
+            $btnNext.Enabled = $false; $ui.p1InstallPawn.Visible = $true
+            $ui.p1Log.AppendText("PawnIO is not installed. Click 'Install PawnIO' below.`r`n")
         }
     })
 
