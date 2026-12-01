@@ -675,11 +675,21 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--watch", action="store_true")
     ap.add_argument("--uninstall", action="store_true")
+    ap.add_argument("--cli", action="store_true", help="run text setup instead of GUI")
+    ap.add_argument("--sysfs", default="", help=argparse.SUPPRESS)
+    ap.add_argument("--proc", default="", help=argparse.SUPPRESS)
+    ap.add_argument("--out-dir", default="", help=argparse.SUPPRESS)
     ap.add_argument("--update-root", action="store_true", help=argparse.SUPPRESS)   # the tray's updater (via pkexec)
     ap.add_argument("--user", help=argparse.SUPPRESS)
     ap.add_argument("--group", help=argparse.SUPPRESS)
     ap.add_argument("--allow-downgrade", action="store_true", help=argparse.SUPPRESS)   # --update-root: deliberate rollback
     a = ap.parse_args()
+
+    is_test = bool(a.sysfs or a.proc or a.out_dir)
+    if a.sysfs:
+        pg.SYSFS_ROOT = a.sysfs
+    if a.proc:
+        pg.PROC_ROOT = a.proc
 
     if a.update_root:
         if not (a.user and a.group and re.fullmatch(r"[A-Za-z0-9._-]+", a.user) and re.fullmatch(r"[A-Za-z0-9._-]+", a.group)):
@@ -691,34 +701,50 @@ def main():
     if a.watch:
         watch()
         return 0
-    if os.geteuid() == 0:
+    if not is_test and os.geteuid() == 0:
         say("Please run ./install.sh as your normal user (not with sudo) - it asks for sudo itself.", "red")
         return 1
     if a.uninstall:
         uninstall()
         return 0
+    if not is_test and not a.cli and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        try:
+            import PySide6  # noqa: F401
+            import setup_gui
+            return setup_gui.run_gui(sys.modules[__name__])
+        except Exception:  # noqa: BLE001 - fall back to CLI if GUI libs missing
+            pass
 
     say("LoopMedic setup: powers the PC off if the AIO pump (or CPU fan) stops or the CPU overheats.", "bold")
     say("by Jake", "dim")
-    if not shutil.which("systemctl"):
+    if not is_test and not shutil.which("systemctl"):
         say("This needs systemd (systemctl). Setup stopped.", "red")
         return 1
 
-    step("1/6  Tray icon support")
-    with_tray = ensure_tray_deps()
+    if is_test:
+        with_tray = False
+        say(f"Motherboard: {pg.board_name() or 'unknown'}")
+        cpu = pg.cpu_model(a.proc or "/proc")
+        say(f"CPU:         {cpu or 'unknown'}")
+        sensors = pg.scan_sensors(sysfs=a.sysfs or "/sys")
+        fans = sorted(pg.fan_sensors(sensors), key=lambda f: f.read() or 0, reverse=True)
+        temp = pg.find_cpu_temp(sensors)
+    else:
+        step("1/6  Tray icon support")
+        with_tray = ensure_tray_deps()
 
-    step("2/6  Motherboard sensors")
-    say(f"Motherboard: {pg.board_name() or 'unknown'}")
-    cpu = pg.cpu_model()
-    say(f"CPU:         {cpu or 'unknown'}")
-    fans = ensure_sensors()
-    sensors = pg.scan_sensors()
-    temp = pg.find_cpu_temp(sensors)
+        step("2/6  Motherboard sensors")
+        say(f"Motherboard: {pg.board_name() or 'unknown'}")
+        cpu = pg.cpu_model()
+        say(f"CPU:         {cpu or 'unknown'}")
+        fans = ensure_sensors()
+        sensors = pg.scan_sensors()
+        temp = pg.find_cpu_temp(sensors)
 
     # Already installed with settings that still fit this PC? Offer to keep them.
     keep, pump, max_temp, air = False, None, -1, False
-    old_cfg = ETC_CFG if os.path.exists(ETC_CFG) else OLD_NAME_CFG
-    if os.path.exists(old_cfg):
+    old_cfg = "" if is_test else (ETC_CFG if os.path.exists(ETC_CFG) else OLD_NAME_CFG)
+    if old_cfg and os.path.exists(old_cfg):
         try:
             old = json.load(open(old_cfg, encoding="utf-8"))
             old_air = str(old.get("CoolerType") or "") == "air"
@@ -780,8 +806,8 @@ def main():
         say(f"power-off) if it runs 12% slower for 3 days. It has only been briefly tested and may give false warnings.")
         early = yes_no("Turn on the experimental early warning?")
 
-    cfg_path = os.path.join(ROOT, "config.json")
-    cfg = json.load(open(cfg_path, encoding="utf-8"))
+    cfg_path = os.path.join(a.out_dir or ROOT, "config.json")
+    cfg = json.load(open(os.path.join(ROOT, "config.json"), encoding="utf-8"))
     cfg["EarlyWarning"] = early
     cfg["PumpSensorId"] = pump.id if pump else ""
     cfg["CpuTempSensorId"] = temp.id if temp else ""
@@ -798,6 +824,8 @@ def main():
     with open(cfg_path, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
     say(f"Saved: {what} = {pump.label + ' [' + pump.id + ']' if pump else 'none (temperature only)'}, CPU limit = {'%g C' % max_temp if max_temp > 0 else 'none'}", "green")
+    if is_test:
+        return 0
 
     step("5/6  Email alerts (optional)")
     mail_text = setup_mail()

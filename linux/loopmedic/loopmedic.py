@@ -1257,16 +1257,23 @@ class Mail:
         self.wake.set()
 
     def test_body(self):
-        return (f"This is a test email from LoopMedic on {socket.gethostname()}.\n\nEmail alerts work. You'll get an email when LoopMedic "
+        return (f"This is a test alert from LoopMedic on {socket.gethostname()}.\n\nAlerts work. You'll get an alert when LoopMedic "
                 "is about to power this PC off, when it's back on after that, when a warning starts or clears, if the monthly self-test fails, and if it can't protect this PC at all.")
 
     def test_now(self):
         if not self.cur:
-            print("Email alerts are off or mail.json has a problem - see the last lines of the LoopMedic log.")
+            print("Alerts are off or mail.json has a problem - see the last lines of the LoopMedic log.")
             return 2
         try:
-            self._send_now(self.cur, f"LoopMedic ({socket.gethostname()}): test email", self.test_body())
-            print(f"Test email sent to {self.cur['to']}.")
+            self._send_now(self.cur, f"LoopMedic ({socket.gethostname()}): test alert", self.test_body(), True)
+            via = []
+            if self.cur["smtp_on"]:
+                via.append(f"email ({self.cur['to']})")
+            if self.cur["ntfy_on"]:
+                via.append("ntfy")
+            if self.cur["discord_on"]:
+                via.append("Discord")
+            print(f"Test alert sent via {', '.join(via)}.")
             return 0
         except Exception as e:  # noqa: BLE001
             print(f"Couldn't send: {e}")
@@ -1333,11 +1340,19 @@ class Mail:
         except Exception as e:  # noqa: BLE001
             self.log(f"Mail: mail.json has a mistake ({e}) - keeping the previous mail settings. Fix the file and save it again.")
             return
-        plain = str(d.get("Password") or "")
-        if plain:
+        rewrote = False
+        for plain_k, prot_k in (("Password", "PasswordProtected"), ("NtfyTopic", "NtfyTopicProtected"), ("DiscordWebhook", "DiscordWebhookProtected")):
+            plain = str(d.get(plain_k) or "")
+            if not plain:
+                continue
             try:
-                d["Password"] = ""
-                d["PasswordProtected"] = self.protect(plain)
+                d[plain_k] = ""
+                d[prot_k] = self.protect(plain)
+                rewrote = True
+            except Exception as e:  # noqa: BLE001
+                self.log(f"Mail: couldn't scramble {plain_k} in mail.json ({e}).")
+        if rewrote:
+            try:
                 tmp = self.path + ".tmp"
                 fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -1347,61 +1362,143 @@ class Mail:
                 self.mtime = self._mtime()
                 self.log("Mail: password scrambled in mail.json (the key is root-only).")
             except Exception as e:  # noqa: BLE001
-                self.log(f"Mail: couldn't scramble the password in mail.json ({e}).")
+                self.log(f"Mail: couldn't save scrambled mail.json ({e}).")
         try:
             os.chmod(self.path, 0o600)
         except OSError:
             pass
-        if d.get("Enabled") is not True:
+        smtp_on = d.get("Enabled") is True
+        ntfy_on = d.get("NtfyEnabled") is True
+        discord_on = d.get("DiscordEnabled") is True
+        if not smtp_on and not ntfy_on and not discord_on:
             self._set(None, 'Email alerts off (mail.json: "Enabled": false).')
             return
         try:
             port = int(d.get("Port") or 587)
         except (TypeError, ValueError):
             port = -1
-        s = {"server": str(d.get("Server") or "").strip(), "port": port, "security": str(d.get("Security") or "starttls").strip().lower(),
-             "user": str(d.get("Username") or "").strip(), "from": str(d.get("From") or "").strip(), "to": str(d.get("To") or "").strip(),
-             "password": "", "monthly": d.get("MonthlyCheckup") is True}
+        s = {
+            "smtp_on": smtp_on, "ntfy_on": ntfy_on, "discord_on": discord_on,
+            "server": str(d.get("Server") or "").strip(), "port": port, "security": str(d.get("Security") or "starttls").strip().lower(),
+            "user": str(d.get("Username") or "").strip(), "from": str(d.get("From") or "").strip(), "to": str(d.get("To") or "").strip(),
+            "password": "", "monthly": d.get("MonthlyCheckup") is True,
+            "ntfy_server": str(d.get("NtfyServer") or "https://ntfy.sh").strip().rstrip("/"),
+            "ntfy_topic": "", "discord_webhook": "",
+        }
         s["from"] = s["from"] or s["user"]
-        if d.get("PasswordProtected"):
-            try:
-                s["password"] = self._unprotect(str(d["PasswordProtected"]))
-            except Exception:  # noqa: BLE001
-                self.log('Mail: the saved password can\'t be read - type it into mail.json again ("Password": "...").')
+        for prot_k, plain_k, field in (("PasswordProtected", "Password", "password"),
+                                       ("NtfyTopicProtected", "NtfyTopic", "ntfy_topic"),
+                                       ("DiscordWebhookProtected", "DiscordWebhook", "discord_webhook")):
+            if d.get(prot_k):
+                try:
+                    s[field] = self._unprotect(str(d[prot_k]))
+                except Exception:  # noqa: BLE001
+                    self.log(f'Mail: the saved {plain_k} can\'t be read - type it into mail.json again ("{plain_k}": "...").')
         problem = None
-        if not s["server"]:
-            problem = '"Server" is empty'
-        elif not 1 <= port <= 65535:
-            problem = '"Port" must be 1-65535'
-        elif not s["to"] or not s["from"]:
-            problem = '"To" and "From" (or "Username") are needed'
-        elif s["security"] == "ssl" or port == 465:
-            problem = 'port 465 / "ssl" isn\'t supported - use port 587 with "Security": "starttls"'
-        elif s["security"] not in ("starttls", "none"):
-            problem = '"Security" must be "starttls" or "none"'
+        if smtp_on:
+            if not s["server"]:
+                problem = '"Server" is empty'
+            elif not 1 <= port <= 65535:
+                problem = '"Port" must be 1-65535'
+            elif not s["to"] or not s["from"]:
+                problem = '"To" and "From" (or "Username") are needed'
+            elif s["security"] == "ssl" or port == 465:
+                problem = 'port 465 / "ssl" isn\'t supported - use port 587 with "Security": "starttls"'
+            elif s["security"] not in ("starttls", "none"):
+                problem = '"Security" must be "starttls" or "none"'
+        if problem is None and ntfy_on:
+            if not self._allowed_url(s["ntfy_server"], False):
+                problem = '"NtfyServer" must be https:// (or http://localhost / http://127.0.0.1)'
+            elif not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", s["ntfy_topic"]):
+                problem = '"NtfyTopic" must be 1-128 letters, digits, ., _, or -'
+        if problem is None and discord_on:
+            if not self._allowed_url(s["discord_webhook"], True):
+                problem = '"DiscordWebhook" must be a Discord webhook URL'
         if problem:
             self.log(f"Mail: mail.json - {problem}. Keeping the previous mail settings.")
             return
-        no_login = ""
-        if s["security"] == "none" and s["user"]:
-            # A username/password over a plain connection would travel unencrypted: never sent. A local relay that
-            # needs no login still works; anything else should use port 587 with "Security": "starttls".
-            s["user"], s["password"] = "", ""
-            no_login = (' Username and password NOT sent: "Security" is "none" (no encryption) - use port 587 with '
-                        '"starttls" if your server needs a login.')
-        self._set(s, f"Email alerts on: to {s['to']} via {s['server']}:{port} ({s['security']})." + no_login)
+        summary = []
+        if smtp_on:
+            no_login = ""
+            if s["security"] == "none" and s["user"]:
+                # A username/password over a plain connection would travel unencrypted: never sent. A local relay that
+                # needs no login still works; anything else should use port 587 with "Security": "starttls".
+                s["user"], s["password"] = "", ""
+                no_login = (' Username and password NOT sent: "Security" is "none" (no encryption) - use port 587 with '
+                            '"starttls" if your server needs a login.')
+            summary.append(f"Email alerts on: to {s['to']} via {s['server']}:{port} ({s['security']})." + no_login)
+        if ntfy_on:
+            summary.append(f"ntfy on ({s['ntfy_server']}).")
+        if discord_on:
+            summary.append("Discord webhook on.")
+        self._set(s, " ".join(summary))
 
     @staticmethod
-    def _send_now(s, subject, body):
-        msg = EmailMessage()
-        msg["Subject"], msg["From"], msg["To"] = subject, s["from"], ", ".join(x.strip() for x in re.split(r"[,;]", s["to"]) if x.strip())
-        msg.set_content(body)
-        with smtplib.SMTP(s["server"], s["port"], timeout=20) as c:
-            if s["security"] == "starttls":
-                c.starttls(context=ssl.create_default_context())
-            if s["user"]:
-                c.login(s["user"], s["password"])
-            c.send_message(msg)
+    def _allowed_url(u, discord):
+        if not u:
+            return False
+        low = u.lower()
+        if low.startswith(("http://127.0.0.1:", "http://localhost:")) or low in ("http://127.0.0.1", "http://localhost"):
+            return True
+        if not discord:
+            return low.startswith("https://")
+        return low.startswith(("https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/"))
+
+    def _send_now(self, s, subject, body, important=False):
+        import urllib.parse
+        import urllib.request
+        errs, sent = [], 0
+        if s["smtp_on"]:
+            try:
+                msg = EmailMessage()
+                msg["Subject"], msg["From"], msg["To"] = subject, s["from"], ", ".join(x.strip() for x in re.split(r"[,;]", s["to"]) if x.strip())
+                msg.set_content(body)
+                with smtplib.SMTP(s["server"], s["port"], timeout=20) as c:
+                    if s["security"] == "starttls":
+                        c.starttls(context=ssl.create_default_context())
+                    if s["user"]:
+                        c.login(s["user"], s["password"])
+                    c.send_message(msg)
+                sent += 1
+            except Exception as e:  # noqa: BLE001
+                errs.append(f"email: {e}")
+        if s["ntfy_on"]:
+            try:
+                url = f"{s['ntfy_server']}/{urllib.parse.quote(s['ntfy_topic'], safe='')}"
+                headers = {
+                    "User-Agent": f"LoopMedic/{VERSION}",
+                    "Content-Type": "text/plain; charset=utf-8",
+                    "Title": re.sub(r"[^\x20-\x7e]", "", subject),
+                    "Priority": "urgent" if important else "default",
+                    "Tags": "rotating_light" if important else "white_check_mark",
+                }
+                req = urllib.request.Request(url, data=body.encode("utf-8"), headers=headers, method="POST")
+                with urllib.request.urlopen(req, timeout=15):
+                    pass
+                sent += 1
+            except Exception as e:  # noqa: BLE001
+                errs.append(f"ntfy: {e}")
+        if s["discord_on"]:
+            try:
+                txt = f"**{subject}**\n{body}"
+                if len(txt) > 1950:
+                    txt = txt[:1947] + "..."
+                payload = json.dumps({"username": "LoopMedic", "content": txt}).encode("utf-8")
+                req = urllib.request.Request(
+                    s["discord_webhook"],
+                    data=payload,
+                    headers={"User-Agent": f"LoopMedic/{VERSION}", "Content-Type": "application/json; charset=utf-8"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=15):
+                    pass
+                sent += 1
+            except Exception as e:  # noqa: BLE001
+                errs.append(f"discord: {e}")
+        if errs and sent == 0:
+            raise RuntimeError("; ".join(errs))
+        if errs:
+            self.log(f"Mail: partial alert failure ({'; '.join(errs)}).")
 
     def _sender(self):
         while True:
@@ -1423,7 +1520,7 @@ class Mail:
                     self.log(f'Mail: more than 6 emails this hour - not sending "{m["subject"]}".')
                     continue
                 try:
-                    self._send_now(s, m["subject"], m["body"])
+                    self._send_now(s, m["subject"], m["body"], m["important"])
                     self.sent.append(now)
                     self.log(f'Mail: sent "{m["subject"]}".')
                 except Exception as e:  # noqa: BLE001
@@ -1576,6 +1673,139 @@ def apply_update(argv):
     return r.returncode
 
 
+class FanWatch:
+    """Dead case-fan warning + 2-3 day auto-learning for zero-RPM fan curves (warning only, never trips)."""
+
+    def __init__(self, data_dir, log, mail):
+        self.path = os.path.join(data_dir, "fan-curves.json")
+        self.log, self.mail = log, mail
+        self.entries, self.dirty, self.last_save = {}, False, 0.0
+        try:
+            if os.path.exists(self.path) and os.path.getsize(self.path) <= 128 * 1024:
+                d = json.load(open(self.path, encoding="utf-8"))
+                if isinstance(d, dict):
+                    for k, m in d.items():
+                        if isinstance(m, dict):
+                            self.entries[k] = {
+                                "muted": bool(m.get("muted")),
+                                "cycles": int(m.get("cycles") or 0),
+                                "first_cycle": parse_when(m.get("firstCycle")),
+                                "last_rpm": float(m.get("lastRpm") or 0),
+                                "seen_spin": bool(m.get("seenSpin")),
+                                "zero_since": None, "hot_zero_since": None,
+                                "zero_hot": False, "warned": False, "was_idle": False,
+                                "stopped_at": None, "state": "",
+                            }
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _entry(self, fid):
+        return self.entries.setdefault(fid, {
+            "muted": False, "cycles": 0, "first_cycle": None, "last_rpm": 0.0, "seen_spin": False,
+            "zero_since": None, "hot_zero_since": None, "zero_hot": False, "warned": False,
+            "was_idle": False, "stopped_at": None, "state": "",
+        })
+
+    def save(self, force, mono):
+        if not self.dirty or (not force and mono - self.last_save < 60):
+            return
+        self.dirty, self.last_save = False, mono
+        try:
+            out = {k: {"muted": v["muted"], "cycles": v["cycles"],
+                       "firstCycle": to_iso(v["first_cycle"]) if v["first_cycle"] else None,
+                       "lastRpm": v["last_rpm"], "seenSpin": v["seen_spin"]}
+                   for k, v in self.entries.items()}
+            write_json_durable(self.path, out)
+        except OSError:
+            pass
+
+    def mute(self, fid):
+        if not fid:
+            return
+        e = self._entry(fid)
+        e["muted"], e["warned"] = True, False
+        e["state"] = "idle" if e["zero_since"] is not None else ""
+        self.dirty = True
+        self.log(f"Case fan muted ({fid}): won't warn when idle.")
+
+    def update(self, fid, name, rpm, temp, mono, now, stop_s, cool_stop_s):
+        e = self._entry(fid)
+        if rpm is None:
+            return e
+        if rpm > 0:
+            if e["warned"]:
+                self.log(f"Case fan {name} spinning again ({rpm:.0f} rpm).")
+            if e["was_idle"] and not e["zero_hot"] and not e["warned"]:
+                e["cycles"] += 1
+                if e["first_cycle"] is None:
+                    e["first_cycle"] = now
+                self.dirty = True
+            if not e["seen_spin"]:
+                e["seen_spin"] = True
+                self.dirty = True
+            e.update({"last_rpm": float(rpm), "zero_since": None, "hot_zero_since": None,
+                      "zero_hot": False, "warned": False, "was_idle": False, "stopped_at": None, "state": ""})
+            return e
+
+        if not e["seen_spin"] or e["muted"]:
+            e["state"] = "idle" if e["seen_spin"] else ""
+            return e
+        if e["zero_since"] is None:
+            e["zero_since"] = mono
+            e["stopped_at"] = now.strftime("%H:%M")
+            e["zero_hot"] = temp is not None and temp >= 60
+        if temp is not None and temp >= 60:
+            e["zero_hot"] = True
+
+        learned = e["cycles"] >= 3 and e["first_cycle"] is not None and (now - e["first_cycle"]).total_seconds() >= 2 * 86400
+        is_stopped = False
+        if learned:
+            if temp is not None and temp >= 70:
+                if e["hot_zero_since"] is None:
+                    e["hot_zero_since"] = mono
+                if mono - e["hot_zero_since"] >= max(stop_s, 120):
+                    is_stopped = True
+            else:
+                e["hot_zero_since"] = None
+        else:
+            held = mono - e["zero_since"]
+            if (e["zero_hot"] and held >= stop_s) or held >= cool_stop_s:
+                is_stopped = True
+
+        if is_stopped:
+            e["state"], e["was_idle"] = "stopped", False
+            if not e["warned"]:
+                e["warned"] = True
+                msg = f"Case fan {name} stopped at {e['stopped_at']} (was {e['last_rpm']:,.0f} rpm)."
+                self.log(f"WARNING: {msg}", 4)
+                self.mail.send(
+                    f"Case fan stopped: {name}",
+                    msg + "\n\nThis is a warning only (LoopMedic will not power off for a case fan). "
+                          'If this fan uses a zero-RPM curve, click "It\'s meant to be off" in the tray.',
+                    False,
+                )
+        else:
+            e["state"], e["was_idle"] = "idle", True
+        return e
+
+
+def _build_fans(fans, pump, rpm, temp, mono, now, fan_watch, a):
+    out = []
+    for f in fans:
+        is_pump = bool(pump and f.id == pump.id)
+        fr = rpm if is_pump else f.read()
+        d = {"id": f.id, "name": f.label, "rpm": fr, "pump": is_pump}
+        if not is_pump:
+            fw = fan_watch.update(f.id, f.label, fr, temp, mono, now, max(2, a.fan_stop_seconds), max(2, a.fan_cool_stop_seconds))
+            if fw["state"]:
+                d["state"] = fw["state"]
+                d["lastRpm"] = fw["last_rpm"]
+                if fw["stopped_at"]:
+                    d["stoppedAt"] = fw["stopped_at"]
+        out.append(d)
+    return out
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if "--apply-update" in argv:
@@ -1607,6 +1837,8 @@ def main(argv=None):
     ap.add_argument("--mail-check-seconds", type=float, default=60, help="date check for mail.json changes inotify missed")
     ap.add_argument("--test-mail", action="store_true", help="send one test email now and exit")
     ap.add_argument("--checkup-min-days", type=float, default=CHECKUP_MIN_DAYS, help="tests: shortest period for a monthly checkup")
+    ap.add_argument("--fan-stop-seconds", type=int, default=60, help="tests: seconds before a stopped case fan warns")
+    ap.add_argument("--fan-cool-stop-seconds", type=int, default=900, help="tests: seconds before a cool 0-rpm fan warns while learning")
     a = ap.parse_args(argv)
 
     log = Log(a.log)
@@ -2027,6 +2259,8 @@ def main(argv=None):
     last_np_try = float("-inf")
     loop_err_since = None
     last_mail_test = datetime.now()
+    last_fan_mute = datetime.now()
+    fan_watch = FanWatch(a.data_dir, log, mail)
     tray_mismatch_logged = None
 
     def run_selftest():
@@ -2500,9 +2734,15 @@ def main(argv=None):
                 last_mail_test = mt
                 if mail.on:
                     log("Test email requested from the tray.")
-                    mail.send("test email", mail.test_body(), True)
+                    mail.send("test alert", mail.test_body(), True)
                 else:
                     log("Test email requested, but email alerts are off (mail.json).")
+            fm = read_control_json(a.control_dir, "fan-mute.json")
+            fm_at = parse_when(fm[0].get("at")) if fm else None
+            if fm_at and fm_at > last_fan_mute and abs((now - fm_at).total_seconds()) < 300:
+                last_fan_mute = fm_at
+                fan_watch.mute(str(fm[0].get("id") or ""))
+                fan_watch.save(True, mono)
 
             # --- early warning: health samples (warning only, never a trip)
             if health:
@@ -2587,8 +2827,9 @@ def main(argv=None):
                 "lastShutdown": last_shutdown if last_shutdown and parse_when(last_shutdown.get("at"))
                 and (now - parse_when(last_shutdown.get("at"))).total_seconds() < 24 * 3600 else None,
                 "checkup": {k: latest_rep.get(k) for k in ("at", "title", "good", "lines")} if latest_rep else None,
-                "fans": [{"name": f.label, "rpm": rpm if (pump and f.id == pump.id) else f.read(), "pump": bool(pump and f.id == pump.id)} for f in fans],
+                "fans": _build_fans(fans, pump, rpm, temp, mono, now, fan_watch, a),
             })
+            fan_watch.save(False, mono)
             sd_notify("WATCHDOG=1")
             loop_err_since = None
         except Exception as e:  # noqa: BLE001 - the watchdog must keep running

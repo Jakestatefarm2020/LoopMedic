@@ -326,9 +326,14 @@ class Status:
         for f in d.get("fans") or []:
             if isinstance(f, dict):
                 r = f.get("rpm")
-                st.fans.append({"name": str(f.get("name") or "?"),
+                lr = f.get("lastRpm")
+                st.fans.append({"id": str(f.get("id") or ""),
+                                "name": str(f.get("name") or "?"),
                                 "rpm": float(r) if isinstance(r, (int, float)) and not isinstance(r, bool) else None,
-                                "pump": bool(f.get("pump"))})
+                                "pump": bool(f.get("pump")),
+                                "state": str(f.get("state") or ""),
+                                "last_rpm": float(lr) if isinstance(lr, (int, float)) and not isinstance(lr, bool) else None,
+                                "stopped_at": f.get("stoppedAt")})
         st.read_ok = True
         if (datetime.now() - st.at).total_seconds() > 20:   # 20 s without data = offline
             st.state = "OFFLINE"
@@ -596,28 +601,49 @@ class Panel(QWidget, Clickable):
         g.drawText(QPointF(pad, y + QFontMetricsF(fTiny).ascent()), "FANS")
         g.drawText(QPointF(W - pad - text_w(fTiny, "RPM"), y + QFontMetricsF(fTiny).ascent()), "RPM")
         y += 18
-        live = [f for f in st.fans if f["rpm"] and f["rpm"] > 0]
-        top = max([f["rpm"] for f in live] + [1])
+        live = [f for f in st.fans if (f["rpm"] and f["rpm"] > 0) or f["state"] in ("idle", "stopped")]
+        spinning = [f for f in live if f["rpm"] and f["rpm"] > 0]
+        top = max([f["rpm"] for f in spinning] + [1])
         track = QColor(T.Hot.red(), T.Hot.green(), T.Hot.blue(), 230) if T.Dark else QColor(T.Line.red(), T.Line.green(), T.Line.blue(), 178)
         g.setFont(fSmall)
         fm_small = QFontMetricsF(fSmall)
         for f in live:
-            fc = T.Accent if f["pump"] else T.Accent2
+            is_idle = f["state"] == "idle" and (not f["rpm"] or f["rpm"] <= 0)
+            is_stopped = f["state"] == "stopped" and (not f["rpm"] or f["rpm"] <= 0)
+            fc = T.WarnText if is_stopped else (T.Dim if is_idle else (T.Accent if f["pump"] else T.Accent2))
             g.setBrush(fc)
             g.setPen(Qt.NoPen)
             g.drawEllipse(QRectF(pad, y + (fm_small.height() - 5) / 2, 5, 5))
-            g.setPen(T.Accent if f["pump"] else T.Text)
+            g.setPen(T.WarnText if is_stopped else (T.Dim if is_idle else (T.Accent if f["pump"] else T.Text)))
             name = f["name"] + (f"  · {st.cooler_title}" if f["pump"] else "")
             g.drawText(QPointF(pad + 11, y + asc), fm_small.elidedText(name, Qt.ElideRight, 108))
-            r = fmt_n(f["rpm"]) + " rpm"
-            g.setPen(T.Text)
+            r = "0 rpm  STOPPED" if is_stopped else ("Idle" if is_idle else fmt_n(f["rpm"]) + " rpm")
+            g.setPen(T.WarnText if is_stopped else (T.Dim if is_idle else T.Text))
             g.drawText(QPointF(W - pad - text_w(fSmall, r), y + asc), r)
-            bar = QRectF(pad + 124, y + (fm_small.height() - 3) / 2, W - pad * 2 - 124 - 74, 3)
+            bar = QRectF(pad + 124, y + (fm_small.height() - 3) / 2, W - pad * 2 - 124 - (100 if is_stopped else 74), 3)
             g.fillPath(rounded(bar, 1.5), track)
-            fw = bar.width() * f["rpm"] / top
-            if fw > 3:
-                g.fillPath(rounded(QRectF(bar.x(), bar.y(), fw, bar.height()), 1.5), fc)
+            if is_stopped:
+                g.setPen(QPen(T.WarnText, 1))
+                g.drawPath(rounded(bar, 1.5))
+            elif not is_idle and f["rpm"]:
+                fw = bar.width() * f["rpm"] / top
+                if fw > 3:
+                    g.fillPath(rounded(QRectF(bar.x(), bar.y(), fw, bar.height()), 1.5), fc)
             y += 22
+            if is_stopped:
+                when = f" at {f['stopped_at']}" if f.get("stopped_at") else ""
+                was = f" (was {fmt_n(f['last_rpm'])} rpm)" if f.get("last_rpm") else ""
+                note = f"Stopped{when}{was}. Warning only. "
+                g.setPen(T.WarnText)
+                g.drawText(QPointF(pad + 11, y + asc), note)
+                nx = pad + 11 + text_w(fSmall, note)
+                fid = f["id"]
+                if nx + 95 <= W - pad:
+                    self.link(g, "It's meant to be off", nx, y, fSmall, lambda _=False, x=fid: self.app.mute_fan(x))
+                else:
+                    y += 16
+                    self.link(g, "It's meant to be off", pad + 11, y, fSmall, lambda _=False, x=fid: self.app.mute_fan(x))
+                y += 18
         g.setPen(T.Dim)
         # empty headers (0 rpm) aren't listed; say so only if nothing at all is spinning
         if st.fans and not live:
@@ -1412,7 +1438,7 @@ class TrayApp:
         self.act_exit.triggered.connect(QApplication.quit)
         self.act_relearn = QAction("Relearn normal pump speed")
         self.act_relearn.triggered.connect(self.relearn)
-        self.act_mail = QAction("Send a test email")
+        self.act_mail = QAction("Send a test alert")
         self.act_mail.triggered.connect(self.mail_test)
         self.act_mail.setVisible(False)
         self.act_flight = QAction("Last power-off log")
@@ -1871,6 +1897,18 @@ class TrayApp:
                 self.tray.showMessage("LoopMedic", "Couldn't reach LoopMedic's control folder. Run install.sh again.",
                                       QSystemTrayIcon.Warning, 4000)
             return False
+
+    def mute_fan(self, fid):
+        if not fid:
+            return
+        try:
+            path = os.path.join(self.a.control, "fan-mute.json")
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"id": fid, "at": datetime.now().astimezone().isoformat()}, f)
+            os.replace(tmp, path)
+        except OSError:
+            pass
 
     def toggle_pause(self):
         if self.current.state == "PAUSED":

@@ -72,7 +72,7 @@ namespace LoopMedicTray
     }
 
     // ------------------------------------------------------------------ data
-    class FanInfo { public string Name; public double? Rpm; public bool IsPump; }
+    class FanInfo { public string Id, Name, State = "", StoppedAt; public double? Rpm, LastRpm; public bool IsPump; }
 
     class Status
     {
@@ -190,7 +190,11 @@ namespace LoopMedicTray
                     {
                         var fd = f as Dictionary<string, object>;
                         if (fd == null) continue;
-                        st.Fans.Add(new FanInfo { Name = Str(fd, "name") ?? "Fan", Rpm = Num(fd, "rpm"), IsPump = (Str(fd, "pump") ?? "").ToLowerInvariant() == "true" });
+                        st.Fans.Add(new FanInfo {
+                            Id = Str(fd, "id") ?? "", Name = Str(fd, "name") ?? "Fan", Rpm = Num(fd, "rpm"),
+                            IsPump = (Str(fd, "pump") ?? "").ToLowerInvariant() == "true",
+                            State = Str(fd, "state") ?? "", LastRpm = Num(fd, "lastRpm"), StoppedAt = Str(fd, "stoppedAt")
+                        });
                     }
                 }
                 st.ReadOk = true;
@@ -411,7 +415,7 @@ namespace LoopMedicTray
             menu.Items.Add(miGpu);
             miRelearn = new ToolStripMenuItem("Relearn normal pump speed", null, delegate { Relearn(); });
             menu.Items.Add(miRelearn);
-            miMail = new ToolStripMenuItem("Send a test email", null, delegate {
+            miMail = new ToolStripMenuItem("Send a test alert", null, delegate {
                 if (WriteControl("mail-test.json", "at", DateTime.Now, true)) Balloon("Test email on its way - check your inbox (and spam) in a minute.");
             });
             menu.Items.Add(miMail);
@@ -745,6 +749,17 @@ namespace LoopMedicTray
                 if (showError) ni.ShowBalloonTip(4000, "LoopMedic", "Couldn't reach LoopMedic's control folder. Reinstall LoopMedic.", ToolTipIcon.Warning);
                 return false;
             }
+        }
+        public void MuteFan(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return;
+            try
+            {
+                if (!Directory.Exists(controlDir)) Directory.CreateDirectory(controlDir);
+                string esc = id.Replace("\\", "\\\\").Replace("\"", "\\\"");
+                File.WriteAllText(Path.Combine(controlDir, "fan-mute.json"), "{\"id\":\"" + esc + "\",\"at\":\"" + DateTime.Now.ToString("o", CultureInfo.InvariantCulture) + "\"}");
+            }
+            catch { }
         }
         public void TogglePause()
         {
@@ -1087,27 +1102,53 @@ namespace LoopMedicTray
                 var rpmH = g.MeasureString("RPM", fTiny);
                 g.DrawString("RPM", fTiny, bDim, W - pad - rpmH.Width, y);
                 y += 18 * S;
-                var live = st.Fans.Where(f => f.Rpm.HasValue && f.Rpm.Value > 0).ToList();
-                double maxRpm = Math.Max(1, live.Count > 0 ? live.Max(f => f.Rpm.Value) : 1);
+                var live = st.Fans.Where(f => (f.Rpm.HasValue && f.Rpm.Value > 0) || f.State == "idle" || f.State == "stopped").ToList();
+                var spinning = live.Where(f => f.Rpm.HasValue && f.Rpm.Value > 0).ToList();
+                double maxRpm = Math.Max(1, spinning.Count > 0 ? spinning.Max(f => f.Rpm.Value) : 1);
                 Color trackCol = Theme.Dark ? Color.FromArgb(230, Theme.CardHot) : Color.FromArgb(178, Theme.Line);
                 foreach (var f in live)
                 {
-                    Color fc = f.IsPump ? Theme.Accent : Theme.Accent2;
+                    bool isIdle = f.State == "idle" && (!f.Rpm.HasValue || f.Rpm.Value <= 0);
+                    bool isStopped = f.State == "stopped" && (!f.Rpm.HasValue || f.Rpm.Value <= 0);
+                    Color fc = isStopped ? Theme.WarnText : (isIdle ? Theme.Dim : (f.IsPump ? Theme.Accent : Theme.Accent2));
                     float dot = 5 * S, fh = g.MeasureString(f.Name, fSmall).Height;
                     using (var db = new SolidBrush(fc)) g.FillEllipse(db, pad, y + (fh - dot) / 2, dot, dot);
                     string name = f.Name + (f.IsPump ? "  · " + st.Cooler : "");
-                    using (var nb = new SolidBrush(f.IsPump ? Theme.Accent : Theme.Text))
+                    Color nameCol = isStopped ? Theme.WarnText : (isIdle ? Theme.Dim : (f.IsPump ? Theme.Accent : Theme.Text));
+                    using (var nb = new SolidBrush(nameCol))
                     using (var sf = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisCharacter })
                         g.DrawString(name, fSmall, nb, new RectangleF(pad + 11 * S, y, 108 * S, fh), sf);
-                    string r = f.Rpm.Value.ToString("N0") + " rpm";
+                    string r = isStopped ? "0 rpm  STOPPED" : (isIdle ? "Idle" : f.Rpm.Value.ToString("N0") + " rpm");
                     var rs = g.MeasureString(r, fSmall);
-                    g.DrawString(r, fSmall, bText, W - pad - rs.Width, y);
-                    var bar = new RectangleF(pad + 124 * S, y + (fh - 3 * S) / 2, W - pad * 2 - 124 * S - 74 * S, 3 * S);
+                    using (var rb = new SolidBrush(isStopped ? Theme.WarnText : (isIdle ? Theme.Dim : Theme.Text)))
+                        g.DrawString(r, fSmall, rb, W - pad - rs.Width, y);
+                    var bar = new RectangleF(pad + 124 * S, y + (fh - 3 * S) / 2, W - pad * 2 - 124 * S - (isStopped ? 100 * S : 74 * S), 3 * S);
                     using (var bb = new SolidBrush(trackCol)) using (var bp = Theme.Rounded(bar, 1.5f * S)) g.FillPath(bb, bp);
-                    var fill = new RectangleF(bar.X, bar.Y, (float)(bar.Width * f.Rpm.Value / maxRpm), bar.Height);
-                    if (fill.Width > 3 * S)
-                        using (var fb = new SolidBrush(fc)) using (var fp = Theme.Rounded(fill, 1.5f * S)) g.FillPath(fb, fp);
+                    if (isStopped)
+                        using (var sp = new Pen(Theme.WarnText)) using (var bp = Theme.Rounded(bar, 1.5f * S)) g.DrawPath(sp, bp);
+                    else if (!isIdle && f.Rpm.HasValue)
+                    {
+                        var fill = new RectangleF(bar.X, bar.Y, (float)(bar.Width * f.Rpm.Value / maxRpm), bar.Height);
+                        if (fill.Width > 3 * S)
+                            using (var fb = new SolidBrush(fc)) using (var fp = Theme.Rounded(fill, 1.5f * S)) g.FillPath(fb, fp);
+                    }
                     y += 22 * S;
+                    if (isStopped)
+                    {
+                        string note = "Stopped" + (f.StoppedAt != null ? " at " + f.StoppedAt : "") +
+                            (f.LastRpm.HasValue && f.LastRpm.Value > 0 ? " (was " + f.LastRpm.Value.ToString("N0") + " rpm)" : "") + ". Warning only. ";
+                        using (var wb = new SolidBrush(Theme.WarnText)) g.DrawString(note, fSmall, wb, pad + 11 * S, y);
+                        float nx = pad + 11 * S + g.MeasureString(note, fSmall).Width;
+                        string fanId = f.Id;
+                        if (nx + 95 * S <= W - pad)
+                            Link(g, "It's meant to be off", nx, y, fSmall, delegate { app.MuteFan(fanId); });
+                        else
+                        {
+                            y += 16 * S;
+                            Link(g, "It's meant to be off", pad + 11 * S, y, fSmall, delegate { app.MuteFan(fanId); });
+                        }
+                        y += 18 * S;
+                    }
                 }
                 // empty headers (0 rpm) aren't listed; say so only if nothing at all is spinning
                 if (live.Count == 0 && st.Fans.Count > 0) { g.DrawString("No fans spinning (all headers 0 rpm)", fSmall, bDim, pad, y); y += 18 * S; }

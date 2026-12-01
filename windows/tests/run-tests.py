@@ -52,7 +52,7 @@ class Rig:
         self.state.update(changes)
         s = self.state
         sensors = [{"id": TEMP_ID, "name": "Core (Tctl/Tdie)", "type": "Temperature", "hw": "Cpu", "value": s["temp"]},
-                   {"id": "/lpc/fake/0/fan/1", "name": "Fan #2", "type": "Fan", "hw": "SuperIO", "value": 1200}]
+                   {"id": "/lpc/fake/0/fan/1", "name": "Fan #2", "type": "Fan", "hw": "SuperIO", "value": s.get("fan2", 1200)}]
         if s.get("load") is not None:
             sensors.append({"id": "/amdcpu/0/load/0", "name": "CPU Total", "type": "Load", "hw": "Cpu", "value": s["load"]})
         if s["pumpPresent"]:
@@ -1126,10 +1126,93 @@ def t_mail_test_email():
     time.sleep(5); b.control("mail-test.json", "at", datetime.now())
     time.sleep(3); st = b.status()
     b.wait(); p = []
-    expect(out.returncode == 0 and "Test email sent" in out.stdout, f"--test-mail sends at once ({out.returncode}: {out.stdout.strip()})", p)
+    expect(out.returncode == 0 and "Test alert sent" in out.stdout, f"--test-mail sends at once ({out.returncode}: {out.stdout.strip()})", p)
     expect(st.get("mail") is True, "status tells the tray mail is on", p)
     expect("Test email requested from the tray" in b.log(), "tray request handled", p)
-    expect(sum("test email" in s for s in smtp.subjects()) == 2, f"two test emails received ({smtp.subjects()})", p)
+    expect(sum("test alert" in s for s in smtp.subjects()) == 2, f"two test alerts received ({smtp.subjects()})", p)
+    return p
+
+
+def t_setup_guided():
+    setup_ps = os.path.join(os.path.dirname(os.path.dirname(EXE)), "package", "Setup-LoopMedic.ps1")
+    tmpl = os.path.join(os.path.dirname(os.path.dirname(EXE)), "package", "config.template.json")
+    r = Rig("setup_guided", temp=45)
+    shutil.copy(tmpl, os.path.join(r.root, "config.json"))
+    # AIO cooler (1), pick fan #1 (1), CPU limit "80c", early warning "n", skip mail "n"
+    out = subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", setup_ps, "-Cli", "-FakeSensors", r.fake, "-OutRoot", r.root],
+        input="1\n1\n80c\nn\nn\n", capture_output=True, text=True, timeout=60,
+    )
+    cfg = json.load(open(os.path.join(r.root, "config.json"), encoding="utf-8-sig"))
+    p = []
+    expect(out.returncode == 0, f"setup exited {out.returncode}: {out.stderr.strip()}", p)
+    expect(cfg.get("CoolerType") == "aio", f"CoolerType aio ({cfg.get('CoolerType')})", p)
+    expect(cfg.get("PumpSensorId") == PUMP_ID, f"fastest fan picked ({cfg.get('PumpSensorId')})", p)
+    expect(cfg.get("CpuMaxTempC") == 80, f"80c parsed as 80 ({cfg.get('CpuMaxTempC')})", p)
+    expect(cfg.get("EarlyWarning") is False, "early warning off", p)
+    return p
+
+
+def t_dead_fan_and_zero_rpm_learning():
+    # 1. Cool stop during learning: starts as "idle", then warns "stopped" after --fan-cool-stop-seconds; mute clears it
+    r = Rig("fan_watch", temp=45)
+    r.start("--fan-stop-seconds", 3, "--fan-cool-stop-seconds", 5, duration=22)
+    time.sleep(4)
+    r.push(temp=45, fan2=0)
+    time.sleep(2); st_idle = r.status()
+    time.sleep(6); st_stop = r.status()
+    r.write_json(os.path.join("control", "fan-mute.json"), {"id": "/lpc/fake/0/fan/1", "at": datetime.now().astimezone().isoformat()})
+    time.sleep(3); st_mute = r.status()
+    r.wait()
+
+    # 2. Learned zero-RPM (3 cycles over 3 days): stays "idle" while cool
+    r2 = Rig("fan_learned", temp=45)
+    r2.write_json("fan-curves.json", {"/lpc/fake/0/fan/1": {"muted": False, "cycles": 3, "firstCycle": (datetime.now() - timedelta(days=3)).astimezone().isoformat(), "lastRpm": 1200, "seenSpin": True}})
+    r2.start("--fan-stop-seconds", 3, "--fan-cool-stop-seconds", 4, duration=14)
+    time.sleep(4); r2.push(temp=45, fan2=0)
+    time.sleep(6); st_learned = r2.status()
+    r2.wait()
+
+    p = []
+    f_idle = next((x for x in st_idle.get("fans", []) if x.get("name") == "Fan #2"), {})
+    f_stop = next((x for x in st_stop.get("fans", []) if x.get("name") == "Fan #2"), {})
+    f_mute = next((x for x in st_mute.get("fans", []) if x.get("name") == "Fan #2"), {})
+    f_lrn = next((x for x in st_learned.get("fans", []) if x.get("name") == "Fan #2"), {})
+    expect(f_idle.get("state") == "idle", f"cool stop starts idle ({f_idle})", p)
+    expect(f_stop.get("state") == "stopped" and st_stop.get("state") == "ARMED", f"warns stopped without tripping ({f_stop}, {st_stop.get('state')})", p)
+    expect("WARNING: Case fan Fan #2 stopped" in r.log(), "stopped logged", p)
+    expect(f_mute.get("state") == "idle", f"mute clears stopped ({f_mute})", p)
+    expect(f_lrn.get("state") == "idle", f"learned zero-RPM stays idle while cool ({f_lrn})", p)
+    return p
+
+
+def t_ntfy_and_discord_alerts():
+    import http.server
+    got = []
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            got.append((self.path, dict(self.headers), self.rfile.read(n).decode("utf-8", "replace")))
+            self.send_response(200); self.end_headers()
+        def log_message(self, *a): pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    a = Rig("ntfy_discord")
+    a.write_json("mail.json", {
+        "Enabled": False,
+        "NtfyEnabled": True, "NtfyServer": f"http://127.0.0.1:{port}", "NtfyTopic": "lm-secret-topic-99",
+        "DiscordEnabled": True, "DiscordWebhook": f"http://127.0.0.1:{port}/api/webhooks/123/abc",
+    })
+    out = subprocess.run([EXE, "--test-mail", "--root", a.root, "--no-eventlog"], capture_output=True, text=True, timeout=60)
+    saved = json.load(open(os.path.join(a.root, "mail.json"), encoding="utf-8"))
+    srv.shutdown()
+    p = []
+    expect(out.returncode == 0 and "ntfy" in out.stdout and "Discord" in out.stdout, f"--test-mail ntfy+discord ({out.returncode}: {out.stdout.strip()})", p)
+    expect(saved.get("NtfyTopic") == "" and bool(saved.get("NtfyTopicProtected")), "ntfy topic encrypted", p)
+    expect(saved.get("DiscordWebhook") == "" and bool(saved.get("DiscordWebhookProtected")), "discord webhook encrypted", p)
+    expect(any(path == "/lm-secret-topic-99" for path, _, _ in got), f"ntfy POST received ({[x[0] for x in got]})", p)
+    expect(any(path == "/api/webhooks/123/abc" and "LoopMedic" in body for path, _, body in got), "discord POST received", p)
     return p
 
 

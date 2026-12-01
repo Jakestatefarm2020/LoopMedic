@@ -48,6 +48,7 @@ namespace LoopMedic
         public string Package, Signature, TestKey;   // --apply-update
         public int NpClearSeconds = 120;   // healthy this long before "Protecting again" (tests make it short)
         public int StuckSeconds = 600;     // a reading that hasn't changed this long (pump: 3x) counts as stuck (tests make it short)
+        public int FanStopSeconds = 60, FanCoolStopSeconds = 900;   // dead case-fan warning thresholds (tests make them short)
         public int Duration, SimulateStall, SimulateSleep, SimulateSleepAt = 10, SimulateHealthy, Delay = 30, CrashAfter, HangAfter, Parent;
         public double SimulatePump = -1, SelfTestIntervalHours = 24 * 30, SelfTestMinUptime = 600, CheckupMinDays = Checkup.MinDays;
         public string FakeSensors, TripStarted, TripId, Reason = "", Kind = "pump";
@@ -89,6 +90,8 @@ namespace LoopMedic
                     case "--crash-after": o.CrashAfter = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--np-clear-seconds": o.NpClearSeconds = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--stuck-seconds": o.StuckSeconds = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
+                    case "--fan-stop-seconds": o.FanStopSeconds = Math.Max(2, ParseInt(next())); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
+                    case "--fan-cool-stop-seconds": o.FanCoolStopSeconds = Math.Max(2, ParseInt(next())); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--hang-after": o.HangAfter = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--fake-sensors": o.FakeSensors = next(); o.PassThrough.Add(k); o.PassThrough.Add(o.FakeSensors); pass = false; break;
                     case "--selftest-interval-hours": o.SelfTestIntervalHours = ParseDouble(next(), o.SelfTestIntervalHours); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
@@ -302,6 +305,12 @@ namespace LoopMedic
             catch { return null; }
         }
         public static DateTime? Read(string name, string field) { DateTime w; return Read(name, field, out w); }
+        public static Dictionary<string, object> ReadDoc(string name)
+        {
+            string p = Path.Combine(Paths.Control, name);
+            try { var fi = new FileInfo(p); return fi.Exists && fi.Length <= 4096 && (fi.Attributes & FileAttributes.ReparsePoint) == 0 ? Json.ReadFile(p, 4096) : null; }
+            catch { return null; }
+        }
         // The tray's check-in also names its version (tray.json). Only a plain x.y.z is taken; anything else
         // reads as "unknown", so nothing a user writes there reaches the log as-is.
         public static string TrayVersion()
@@ -584,7 +593,13 @@ namespace LoopMedic
     // a slow or dead mail server can never delay a trip or a power-off.
     static class Mail
     {
-        class Settings { public string Server, Security, User, Password, From, To; public int Port; public bool Monthly; }
+        class Settings
+        {
+            public bool SmtpEnabled, NtfyEnabled, DiscordEnabled, Monthly;
+            public string Server, Security, User, Password, From, To;
+            public int Port;
+            public string NtfyServer, NtfyTopic, DiscordWebhook;
+        }
         class Msg { public string Subject, Body; public bool Important; public int Attempt; public double NotBefore; }
 
         static readonly byte[] Entropy = Encoding.UTF8.GetBytes("LoopMedic mail v1");
@@ -659,59 +674,110 @@ namespace LoopMedic
             }
             if (d == null) { Log.Write("Mail: couldn't read mail.json (in use) - will try again."); changed = true; changedAt = Clock.Mono; return; }
 
-            // A plain-text password is encrypted at once (this PC only), and the file locked to SYSTEM + Administrators.
-            string plain = Json.Str(d, "Password") ?? "";
-            if (plain.Length > 0)
+            // Plain-text secrets are encrypted at once (this PC only), and the file locked to SYSTEM + Administrators.
+            bool rewrote = false;
+            foreach (var pair in new[] {
+                new[] { "Password", "PasswordProtected" },
+                new[] { "NtfyTopic", "NtfyTopicProtected" },
+                new[] { "DiscordWebhook", "DiscordWebhookProtected" } })
             {
+                string plain = Json.Str(d, pair[0]) ?? "";
+                if (plain.Length == 0) continue;
                 try
                 {
                     byte[] enc = System.Security.Cryptography.ProtectedData.Protect(Encoding.UTF8.GetBytes(plain), Entropy, System.Security.Cryptography.DataProtectionScope.LocalMachine);
-                    d["Password"] = "";
-                    d["PasswordProtected"] = Convert.ToBase64String(enc);
-                    WritePretty(d);
-                    lastWrite = File.GetLastWriteTimeUtc(path);
-                    Log.Write("Mail: password encrypted in mail.json (only this PC can read it).");
+                    d[pair[0]] = "";
+                    d[pair[1]] = Convert.ToBase64String(enc);
+                    rewrote = true;
                 }
-                catch (Exception e) { Log.Write("Mail: couldn't encrypt the password in mail.json (" + e.Message + ")."); }
+                catch (Exception e) { Log.Write("Mail: couldn't encrypt " + pair[0] + " in mail.json (" + e.Message + ")."); }
+            }
+            if (rewrote)
+            {
+                try { WritePretty(d); lastWrite = File.GetLastWriteTimeUtc(path); Log.Write("Mail: password encrypted in mail.json (only this PC can read it)."); }
+                catch (Exception e) { Log.Write("Mail: couldn't save encrypted mail.json (" + e.Message + ")."); }
             }
             Lock();
 
-            if (!Json.Bool(d, "Enabled")) { Set(null, "Email alerts off (mail.json: \"Enabled\": false)."); return; }
+            bool smtpOn = Json.Bool(d, "Enabled");
+            bool ntfyOn = Json.Bool(d, "NtfyEnabled");
+            bool discordOn = Json.Bool(d, "DiscordEnabled");
+            if (!smtpOn && !ntfyOn && !discordOn) { Set(null, "Email alerts off (mail.json: \"Enabled\": false)."); return; }
+
             var s = new Settings
             {
+                SmtpEnabled = smtpOn, NtfyEnabled = ntfyOn, DiscordEnabled = discordOn,
                 Server = (Json.Str(d, "Server") ?? "").Trim(), Port = (int)(Json.Num(d, "Port") ?? 587),
                 Security = (Json.Str(d, "Security") ?? "starttls").Trim().ToLowerInvariant(),
                 User = (Json.Str(d, "Username") ?? "").Trim(), From = (Json.Str(d, "From") ?? "").Trim(), To = (Json.Str(d, "To") ?? "").Trim(),
-                Monthly = Json.Bool(d, "MonthlyCheckup")
+                Monthly = Json.Bool(d, "MonthlyCheckup"),
+                NtfyServer = (Json.Str(d, "NtfyServer") ?? "https://ntfy.sh").Trim().TrimEnd('/'),
+                NtfyTopic = Unprotect(d, "NtfyTopicProtected", "NtfyTopic"),
+                DiscordWebhook = Unprotect(d, "DiscordWebhookProtected", "DiscordWebhook")
             };
             if (s.From.Length == 0) s.From = s.User;
-            string prot = Json.Str(d, "PasswordProtected") ?? "";
-            if (prot.Length > 0)
-            {
-                try { s.Password = Encoding.UTF8.GetString(System.Security.Cryptography.ProtectedData.Unprotect(Convert.FromBase64String(prot), Entropy, System.Security.Cryptography.DataProtectionScope.LocalMachine)); }
-                catch { Log.Write("Mail: the saved password can't be read on this PC - type it into mail.json again (\"Password\": \"...\")."); }
-            }
+            s.Password = Unprotect(d, "PasswordProtected", "Password");
+
             string problem = null;
-            if (s.Server.Length == 0) problem = "\"Server\" is empty";
-            else if (s.Port < 1 || s.Port > 65535) problem = "\"Port\" must be 1-65535";
-            else if (s.To.Length == 0 || s.From.Length == 0) problem = "\"To\" and \"From\" (or \"Username\") are needed";
-            else if (s.Security == "ssl" || s.Port == 465) problem = "port 465 / \"ssl\" isn't supported - use port 587 with \"Security\": \"starttls\"";
-            else if (s.Security != "starttls" && s.Security != "none") problem = "\"Security\" must be \"starttls\" or \"none\"";
-            if (problem != null) { Log.Write("Mail: mail.json - " + problem + ". Keeping the previous mail settings."); return; }
-            string noLogin = "";
-            if (s.Security == "none" && s.User.Length > 0)
+            if (smtpOn)
             {
-                // A username/password over a plain connection would travel unencrypted: never sent. A local relay that
-                // needs no login still works; anything else should use port 587 with "Security": "starttls".
-                s.User = ""; s.Password = null;
-                noLogin = " Username and password NOT sent: \"Security\" is \"none\" (no encryption) - use port 587 with \"starttls\" if your server needs a login.";
+                if (s.Server.Length == 0) problem = "\"Server\" is empty";
+                else if (s.Port < 1 || s.Port > 65535) problem = "\"Port\" must be 1-65535";
+                else if (s.To.Length == 0 || s.From.Length == 0) problem = "\"To\" and \"From\" (or \"Username\") are needed";
+                else if (s.Security == "ssl" || s.Port == 465) problem = "port 465 / \"ssl\" isn't supported - use port 587 with \"Security\": \"starttls\"";
+                else if (s.Security != "starttls" && s.Security != "none") problem = "\"Security\" must be \"starttls\" or \"none\"";
             }
-            Set(s, "Email alerts on: to " + s.To + " via " + s.Server + ":" + s.Port + " (" + s.Security + ")." + noLogin);
+            if (problem == null && ntfyOn)
+            {
+                if (!IsAllowedAlertUrl(s.NtfyServer, false)) problem = "\"NtfyServer\" must be https:// (or http://localhost / http://127.0.0.1)";
+                else if (string.IsNullOrEmpty(s.NtfyTopic) || !Regex.IsMatch(s.NtfyTopic, "^[A-Za-z0-9._-]{1,128}$")) problem = "\"NtfyTopic\" must be 1-128 letters, digits, ., _, or -";
+            }
+            if (problem == null && discordOn)
+            {
+                if (!IsAllowedAlertUrl(s.DiscordWebhook, true)) problem = "\"DiscordWebhook\" must be a Discord webhook URL";
+            }
+            if (problem != null) { Log.Write("Mail: mail.json - " + problem + ". Keeping the previous mail settings."); return; }
+
+            var summary = new List<string>();
+            if (smtpOn)
+            {
+                string noLogin = "";
+                if (s.Security == "none" && s.User.Length > 0)
+                {
+                    // A username/password over a plain connection would travel unencrypted: never sent. A local relay that
+                    // needs no login still works; anything else should use port 587 with "Security": "starttls".
+                    s.User = ""; s.Password = null;
+                    noLogin = " Username and password NOT sent: \"Security\" is \"none\" (no encryption) - use port 587 with \"starttls\" if your server needs a login.";
+                }
+                summary.Add("Email alerts on: to " + s.To + " via " + s.Server + ":" + s.Port + " (" + s.Security + ")." + noLogin);
+            }
+            if (ntfyOn) summary.Add("ntfy on (" + s.NtfyServer + ").");
+            if (discordOn) summary.Add("Discord webhook on.");
+            Set(s, string.Join(" ", summary));
+        }
+
+        static string Unprotect(Dictionary<string, object> d, string protKey, string plainKey)
+        {
+            string prot = Json.Str(d, protKey) ?? "";
+            if (prot.Length == 0) return "";
+            try { return Encoding.UTF8.GetString(System.Security.Cryptography.ProtectedData.Unprotect(Convert.FromBase64String(prot), Entropy, System.Security.Cryptography.DataProtectionScope.LocalMachine)); }
+            catch { Log.Write("Mail: the saved " + plainKey + " can't be read on this PC - type it into mail.json again (\"" + plainKey + "\": \"...\")."); return ""; }
+        }
+
+        static bool IsAllowedAlertUrl(string u, bool discord)
+        {
+            if (string.IsNullOrEmpty(u)) return false;
+            if (u.StartsWith("http://127.0.0.1:", StringComparison.OrdinalIgnoreCase) || u.StartsWith("http://localhost:", StringComparison.OrdinalIgnoreCase) ||
+                u.Equals("http://127.0.0.1", StringComparison.OrdinalIgnoreCase) || u.Equals("http://localhost", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!discord) return u.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+            return u.StartsWith("https://discord.com/api/webhooks/", StringComparison.OrdinalIgnoreCase) ||
+                   u.StartsWith("https://discordapp.com/api/webhooks/", StringComparison.OrdinalIgnoreCase);
         }
 
         static void Set(Settings s, string line)
         {
-            string sig = s == null ? "" : s.Server + "|" + s.Port + "|" + s.Security + "|" + s.User + "|" + s.From + "|" + s.To + "|" + (s.Password ?? "").GetHashCode();
+            string sig = s == null ? "" : s.SmtpEnabled + "|" + s.Server + "|" + s.Port + "|" + s.Security + "|" + s.User + "|" + s.From + "|" + s.To + "|" + (s.Password ?? "").GetHashCode()
+                + "|" + s.NtfyEnabled + "|" + s.NtfyServer + "|" + (s.NtfyTopic ?? "").GetHashCode() + "|" + s.DiscordEnabled + "|" + (s.DiscordWebhook ?? "").GetHashCode();
             if (sig == curSig && (s != null) == (cur != null)) { cur = s; return; }
             bool wasOn = cur != null;
             cur = s; curSig = sig;
@@ -720,7 +786,7 @@ namespace LoopMedic
 
         static void Lock()
         {
-            if (FakeSensors.Active) return;   // tests run unelevated against their own folder
+            if (FakeSensors.Active || (Program.Opt != null && Program.Opt.NoEventLog)) return;   // tests run unelevated against their own folder
             try
             {
                 var sec = new System.Security.AccessControl.FileSecurity();
@@ -747,32 +813,86 @@ namespace LoopMedic
 
         static void SendNow(Settings s, Msg m)
         {
-            using (var c = new System.Net.Mail.SmtpClient(s.Server, s.Port) { EnableSsl = s.Security == "starttls", Timeout = 20000, DeliveryMethod = System.Net.Mail.SmtpDeliveryMethod.Network })
-            using (var msg = new System.Net.Mail.MailMessage { From = new System.Net.Mail.MailAddress(s.From), Subject = m.Subject, Body = m.Body })
+            var errs = new List<string>();
+            int sent = 0;
+            if (s.SmtpEnabled)
             {
-                if (s.User.Length > 0) c.Credentials = new NetworkCredential(s.User, s.Password ?? "");
-                foreach (string to in s.To.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries)) msg.To.Add(to.Trim());
-                c.Send(msg);
+                try
+                {
+                    using (var c = new System.Net.Mail.SmtpClient(s.Server, s.Port) { EnableSsl = s.Security == "starttls", Timeout = 20000, DeliveryMethod = System.Net.Mail.SmtpDeliveryMethod.Network })
+                    using (var msg = new System.Net.Mail.MailMessage { From = new System.Net.Mail.MailAddress(s.From), Subject = m.Subject, Body = m.Body })
+                    {
+                        if (s.User.Length > 0) c.Credentials = new NetworkCredential(s.User, s.Password ?? "");
+                        foreach (string to in s.To.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries)) msg.To.Add(to.Trim());
+                        c.Send(msg);
+                    }
+                    sent++;
+                }
+                catch (Exception e) { errs.Add("email: " + e.Message); }
             }
+            if (s.NtfyEnabled)
+            {
+                try
+                {
+                    var req = (HttpWebRequest)WebRequest.Create(s.NtfyServer + "/" + Uri.EscapeDataString(s.NtfyTopic));
+                    req.Method = "POST"; req.Timeout = 15000; req.ReadWriteTimeout = 15000;
+                    req.UserAgent = "LoopMedic/" + Program.Version;
+                    req.ContentType = "text/plain; charset=utf-8";
+                    req.Headers["Title"] = Regex.Replace(m.Subject, @"[^\x20-\x7E]", "");
+                    req.Headers["Priority"] = m.Important ? "urgent" : "default";
+                    req.Headers["Tags"] = m.Important ? "rotating_light" : "white_check_mark";
+                    byte[] raw = Encoding.UTF8.GetBytes(m.Body);
+                    req.ContentLength = raw.Length;
+                    using (var st = req.GetRequestStream()) st.Write(raw, 0, raw.Length);
+                    using (var resp = req.GetResponse()) { }
+                    sent++;
+                }
+                catch (Exception e) { errs.Add("ntfy: " + e.Message); }
+            }
+            if (s.DiscordEnabled)
+            {
+                try
+                {
+                    string txt = "**" + m.Subject + "**\n" + m.Body;
+                    if (txt.Length > 1950) txt = txt.Substring(0, 1947) + "...";
+                    string json = Json.Ser.Serialize(new Dictionary<string, object> { { "username", "LoopMedic" }, { "content", txt } });
+                    var req = (HttpWebRequest)WebRequest.Create(s.DiscordWebhook);
+                    req.Method = "POST"; req.Timeout = 15000; req.ReadWriteTimeout = 15000;
+                    req.UserAgent = "LoopMedic/" + Program.Version;
+                    req.ContentType = "application/json; charset=utf-8";
+                    byte[] raw = Encoding.UTF8.GetBytes(json);
+                    req.ContentLength = raw.Length;
+                    using (var st = req.GetRequestStream()) st.Write(raw, 0, raw.Length);
+                    using (var resp = req.GetResponse()) { }
+                    sent++;
+                }
+                catch (Exception e) { errs.Add("discord: " + e.Message); }
+            }
+            if (errs.Count > 0 && sent == 0) throw new Exception(string.Join("; ", errs));
+            if (errs.Count > 0) Log.Write("Mail: partial alert failure (" + string.Join("; ", errs) + ").");
         }
 
         static string TestBody()
         {
-            return "This is a test email from LoopMedic on " + Environment.MachineName + ".\r\n\r\nEmail alerts work. You'll get an email when LoopMedic " +
+            return "This is a test alert from LoopMedic on " + Environment.MachineName + ".\r\n\r\nAlerts work. You'll get an alert when LoopMedic " +
                    "is about to power this PC off, when it's back on after that, when a warning starts or clears, if the monthly self-test fails, and if it can't protect this PC at all.";
         }
 
-        // LoopMedic.exe --test-mail [--root <folder>]: send one test email now, using <folder>\mail.json. Exit 0 = sent.
+        // LoopMedic.exe --test-mail [--root <folder>]: send one test alert now, using <folder>\mail.json. Exit 0 = sent.
         public static int TestNow(string root)
         {
             path = Path.Combine(root, "mail.json");
             Load();
-            if (cur == null) { Console.WriteLine("Email alerts are off or mail.json has a problem - see the last lines of loopmedic.log."); return 2; }
+            if (cur == null) { Console.WriteLine("Alerts are off or mail.json has a problem - see the last lines of loopmedic.log."); return 2; }
             ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
             try
             {
-                SendNow(cur, new Msg { Subject = "LoopMedic (" + Environment.MachineName + "): test email", Body = TestBody() });
-                Console.WriteLine("Test email sent to " + cur.To + ".");
+                SendNow(cur, new Msg { Subject = "LoopMedic (" + Environment.MachineName + "): test alert", Body = TestBody() });
+                var via = new List<string>();
+                if (cur.SmtpEnabled) via.Add("email (" + cur.To + ")");
+                if (cur.NtfyEnabled) via.Add("ntfy");
+                if (cur.DiscordEnabled) via.Add("Discord");
+                Console.WriteLine("Test alert sent via " + string.Join(", ", via) + ".");
                 return 0;
             }
             catch (Exception e)
@@ -830,8 +950,8 @@ namespace LoopMedic
 
         const string NotProtectingMark = "not-protecting-mail.json";
 
-        // The tray's "Send a test email" (control\mail-test.json).
-        public static void SendTest() { Send("test email", TestBody(), true); }
+        // The tray's "Send a test alert" (control\mail-test.json).
+        public static void SendTest() { Send("test alert", TestBody(), true); }
 
         static void Sender()
         {
@@ -1465,6 +1585,145 @@ namespace LoopMedic
         }
     }
 
+    // ------------------------------------------------------------------ dead case fan + zero-RPM learning (warning only)
+    class FanWatch
+    {
+        public class Entry
+        {
+            public bool SeenSpin, Muted, ZeroWhileHot, Warned, WasIdle;
+            public double LastRpm;
+            public double? ZeroSinceMono, HotZeroSinceMono;
+            public string StoppedAt;
+            public int Cycles;
+            public DateTime? FirstCycle;
+            public string State = "";   // "", "idle", or "stopped"
+        }
+
+        readonly string path;
+        readonly Dictionary<string, Entry> entries = new Dictionary<string, Entry>();
+        bool dirty;
+        double lastSaveMono;
+
+        public FanWatch(string root) { path = Path.Combine(root, "fan-curves.json"); Load(); }
+
+        void Load()
+        {
+            var d = Json.ReadFile(path, 128 * 1024);
+            if (d == null) return;
+            foreach (var kv in d)
+            {
+                var m = kv.Value as Dictionary<string, object>;
+                if (m == null) continue;
+                entries[kv.Key] = new Entry
+                {
+                    Muted = Json.Bool(m, "muted"),
+                    Cycles = (int)(Json.Num(m, "cycles") ?? 0),
+                    FirstCycle = Json.Date(m, "firstCycle"),
+                    LastRpm = Json.Num(m, "lastRpm") ?? 0,
+                    SeenSpin = Json.Bool(m, "seenSpin")
+                };
+            }
+        }
+
+        public void Save(bool force, double nowMono)
+        {
+            if (!dirty || (!force && nowMono - lastSaveMono < 60)) return;
+            dirty = false; lastSaveMono = nowMono;
+            try
+            {
+                var outD = new Dictionary<string, object>();
+                foreach (var kv in entries)
+                {
+                    outD[kv.Key] = new Dictionary<string, object> {
+                        { "muted", kv.Value.Muted }, { "cycles", kv.Value.Cycles },
+                        { "firstCycle", kv.Value.FirstCycle.HasValue ? Json.Iso(kv.Value.FirstCycle.Value) : null },
+                        { "lastRpm", kv.Value.LastRpm }, { "seenSpin", kv.Value.SeenSpin }
+                    };
+                }
+                Json.WriteAtomic(path, outD);
+            }
+            catch { }
+        }
+
+        public void Mute(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return;
+            Entry e;
+            if (!entries.TryGetValue(id, out e)) { e = new Entry(); entries[id] = e; }
+            e.Muted = true; e.Warned = false; e.State = e.ZeroSinceMono.HasValue ? "idle" : "";
+            dirty = true;
+            Log.Write("Case fan muted (" + id + "): won't warn when idle.");
+        }
+
+        public Entry Update(string id, string name, double? rpm, double? temp, double nowMono, DateTime nowWall, int stopS, int coolStopS)
+        {
+            Entry e;
+            if (!entries.TryGetValue(id, out e)) { e = new Entry(); entries[id] = e; }
+            if (!rpm.HasValue) return e;
+            double r = rpm.Value;
+            if (r > 0)
+            {
+                if (e.Warned) Log.Write("Case fan " + name + " spinning again (" + r.ToString("0") + " rpm).");
+                if (e.WasIdle && !e.ZeroWhileHot && !e.Warned)
+                {
+                    e.Cycles++;
+                    if (!e.FirstCycle.HasValue) e.FirstCycle = nowWall;
+                    dirty = true;
+                }
+                if (!e.SeenSpin) { e.SeenSpin = true; dirty = true; }
+                e.LastRpm = r; e.ZeroSinceMono = null; e.HotZeroSinceMono = null;
+                e.ZeroWhileHot = false; e.Warned = false; e.WasIdle = false; e.StoppedAt = null; e.State = "";
+                return e;
+            }
+
+            // rpm <= 0
+            if (!e.SeenSpin || e.Muted) { e.State = e.SeenSpin ? "idle" : ""; return e; }
+            if (!e.ZeroSinceMono.HasValue)
+            {
+                e.ZeroSinceMono = nowMono;
+                e.StoppedAt = nowWall.ToString("HH:mm");
+                e.ZeroWhileHot = temp.HasValue && temp.Value >= 60;
+            }
+            if (temp.HasValue && temp.Value >= 60) e.ZeroWhileHot = true;
+
+            bool learned = e.Cycles >= 3 && e.FirstCycle.HasValue && (nowWall - e.FirstCycle.Value).TotalDays >= 2.0;
+            bool isStopped = false;
+            if (learned)
+            {
+                if (temp.HasValue && temp.Value >= 70)
+                {
+                    if (!e.HotZeroSinceMono.HasValue) e.HotZeroSinceMono = nowMono;
+                    if (nowMono - e.HotZeroSinceMono.Value >= Math.Max(stopS, 120)) isStopped = true;
+                }
+                else e.HotZeroSinceMono = null;
+            }
+            else
+            {
+                double held = nowMono - e.ZeroSinceMono.Value;
+                if (e.ZeroWhileHot && held >= stopS) isStopped = true;
+                else if (held >= coolStopS) isStopped = true;
+            }
+
+            if (isStopped)
+            {
+                e.State = "stopped"; e.WasIdle = false;
+                if (!e.Warned)
+                {
+                    e.Warned = true;
+                    string msg = "Case fan " + name + " stopped at " + e.StoppedAt + " (was " + e.LastRpm.ToString("N0") + " rpm).";
+                    Log.Write("WARNING: " + msg);
+                    Mail.Send("Case fan stopped: " + name, msg + "\r\n\r\nThis is a warning only (LoopMedic will not power off for a case fan). " +
+                              "If this fan uses a zero-RPM curve, click \"It's meant to be off\" in the tray.", false);
+                }
+            }
+            else
+            {
+                e.State = "idle"; e.WasIdle = true;
+            }
+            return e;
+        }
+    }
+
     // ------------------------------------------------------------------ monthly checkup
     // Running totals since the last report (checkup-period.json, saved hourly and on a trip) and, right after a monthly
     // self-test, a six-line report (checkups.json keeps the last 12). Peaks come from the readings the watchdog
@@ -2086,7 +2345,8 @@ namespace LoopMedic
             const double WakeGraceSeconds = 20;
             double wakeGraceUntil = 0;
             bool sleepSimDone = false;
-            DateTime lastMailTest = Clock.Now;   // only requests made after this start count
+            DateTime lastMailTest = Clock.Now, lastFanMute = Clock.Now;   // only requests made after this start count
+            var fanWatch = new FanWatch(Paths.Root);
             string trayMismatchLogged = null;
 
             while (true)
@@ -2550,6 +2810,14 @@ namespace LoopMedic
                     if (Mail.On) { Log.Write("Test email requested from the tray."); Mail.SendTest(); }
                     else Log.Write("Test email requested, but email alerts are off (mail.json).");
                 }
+                var muteDoc = Control.ReadDoc("fan-mute.json");
+                DateTime? muteAt = muteDoc != null ? Json.Date(muteDoc, "at") : null;
+                if (muteAt.HasValue && muteAt.Value > lastFanMute && muteAt.Value <= wall.AddMinutes(5) && (wall - muteAt.Value).TotalMinutes < 5)
+                {
+                    lastFanMute = muteAt.Value;
+                    fanWatch.Mute(Json.Str(muteDoc, "id"));
+                    fanWatch.Save(true, now);
+                }
 
                 // ---- early warning: health samples (warning only, never a trip) ----
                 if (health != null)
@@ -2613,8 +2881,18 @@ namespace LoopMedic
                 foreach (var f in fanSensors)
                 {
                     bool isPump = pump != null && f.Id == pump.Id;
-                    fans.Add(new Dictionary<string, object> { { "name", f.Name }, { "rpm", isPump ? rpm : f.Read() }, { "pump", isPump } });
+                    double? fr = isPump ? rpm : f.Read();
+                    var fw = !isPump ? fanWatch.Update(f.Id, f.Name, fr, temp, now, wall, opt.FanStopSeconds, opt.FanCoolStopSeconds) : null;
+                    var fd = new Dictionary<string, object> { { "id", f.Id }, { "name", f.Name }, { "rpm", fr }, { "pump", isPump } };
+                    if (fw != null && fw.State.Length > 0)
+                    {
+                        fd["state"] = fw.State;
+                        fd["lastRpm"] = fw.LastRpm;
+                        if (fw.StoppedAt != null) fd["stoppedAt"] = fw.StoppedAt;
+                    }
+                    fans.Add(fd);
                 }
+                fanWatch.Save(false, now);
                 Dictionary<string, object> lastOffStatus = null;
                 if (lastOff != null)
                 {

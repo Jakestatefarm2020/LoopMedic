@@ -83,7 +83,8 @@ def check_pinned(rel, path):
 WIN_FILES = {  # release path: path in windows/
     "Install.bat": "package/Install.bat", "Uninstall.bat": "package/Uninstall.bat",
     "Watch-Pump.bat": "package/Watch-Pump.bat", "Watch-Pump.ps1": "package/Watch-Pump.ps1",
-    "Setup-LoopMedic.ps1": "package/Setup-LoopMedic.ps1", "README.txt": "package/README.txt",
+    "Setup-LoopMedic.ps1": "package/Setup-LoopMedic.ps1", "Setup-Gui.ps1": "package/Setup-Gui.ps1",
+    "loopmedic.ico": "package/loopmedic.ico", "README.txt": "package/README.txt",
     "THIRD-PARTY-NOTICES.txt": "package/THIRD-PARTY-NOTICES.txt", "config.json": "package/config.template.json",
     "Install-LoopMedic.ps1": "Install-LoopMedic.ps1", "build.ps1": "build.ps1", "cpu-limits.json": "cpu-limits.json",
     "Update-LoopMedic.ps1": "package/Update-LoopMedic.ps1",
@@ -130,7 +131,7 @@ with zipfile.ZipFile(wzip, "w", zipfile.ZIP_DEFLATED) as z:
 # ------------------------------------------------------------------ Linux
 LNX_FILES = {f: f for f in ["install.sh", "uninstall.sh", "watch-fans.sh", "config.json", "README.txt", "CHANGELOG.md",
                             "loopmedic/loopmedic.py", "loopmedic/loopmedic_tray.py", "loopmedic/setup_loopmedic.py",
-                            "loopmedic/cpu-limits.json", "tests/run-tests.py"]}
+                            "loopmedic/setup_gui.py", "loopmedic/cpu-limits.json", "tests/run-tests.py"]}
 LNX_FILES["LICENSE.md"] = LICENSE
 EXEC = {"install.sh", "uninstall.sh", "watch-fans.sh", "loopmedic/loopmedic.py", "loopmedic/loopmedic_tray.py",
         "loopmedic/setup_loopmedic.py", "tests/run-tests.py"}

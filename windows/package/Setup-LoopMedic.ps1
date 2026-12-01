@@ -3,8 +3,10 @@ LoopMedic by Jake, (c) 2026 - guided setup. Start it with Install.bat (that asks
 Steps: unblock files + build (build.ps1) -> check PawnIO driver -> pick the pump sensor ->
 choose the CPU temperature limit -> safe test (no shutdown) -> install.
 #>
+param([switch]$Cli, [string]$FakeSensors = '', [string]$OutRoot = '')
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
+if ($OutRoot) { $here = $OutRoot }
 
 # Settings are only trusted from an install folder that belongs to an administrator (or SYSTEM) (a folder a standard
 # user made first isn't LoopMedic's - the installer moves it aside).
@@ -28,7 +30,7 @@ function Test-TrustedFolder([string]$Path) {
     } catch { return $false }
 }
 function Show-Step([string]$t) { Write-Host ''; Write-Host "=== $t ===" -ForegroundColor Cyan }
-function Exit-Setup([int]$code) { Write-Host ''; Read-Host 'Press Enter to close' | Out-Null; exit $code }
+function Exit-Setup([int]$code) { if (-not $script:isTest) { Write-Host ''; Read-Host 'Press Enter to close' | Out-Null }; exit $code }
 function Read-YesNo([string]$q) {
     while ($true) {
         $a = (Read-Host "$q [Y/N]").Trim().ToUpper()
@@ -39,29 +41,42 @@ function Read-YesNo([string]$q) {
 function Get-PawnIO { Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO' -ErrorAction SilentlyContinue }
 
 try {
-    $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    if (-not $admin) { Write-Host 'Please start setup with Install.bat (it asks for admin).' -ForegroundColor Red; Exit-Setup 1 }
+    $isTest = [bool]$FakeSensors
+    if (-not $isTest) {
+        $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        if (-not $admin) { Write-Host 'Please start setup with Install.bat (it asks for admin).' -ForegroundColor Red; Exit-Setup 1 }
+        $guiScript = Join-Path $here 'Setup-Gui.ps1'
+        if (-not $Cli -and (Test-Path $guiScript)) {
+            . $guiScript
+            Start-LoopMedicGui -Here $here
+            exit 0
+        }
+    }
 
     Write-Host 'LoopMedic setup: powers the PC off if the AIO pump (or CPU fan) stops or the CPU overheats.' -ForegroundColor White
     Write-Host 'by Jake' -ForegroundColor DarkGray
 
-    # ---------------------------------------------------------------- 1
-    Show-Step '1/6  Preparing files'
-    Get-ChildItem $here -Recurse -File | Unblock-File
-    Write-Host 'Files unblocked (Windows marks downloaded files as untrusted).'
-    # Built here, from the source in src\ and tray\, with the C# compiler that's part of Windows:
-    # no ready-made .exe is downloaded, and anyone can read exactly what runs.
-    Write-Host 'Building LoopMedic from its source code (uses the compiler built into Windows)...'
-    & (Join-Path $here 'build.ps1') | Out-Null
-    if (-not (Test-Path (Join-Path $here 'bin\LoopMedic.exe')) -or -not (Test-Path (Join-Path $here 'bin\LoopMedicTray.exe'))) {
-        Write-Host 'The build failed - see the messages above. Send them to whoever gave you this.' -ForegroundColor Red
-        Exit-Setup 1
-    }
-    Write-Host 'Built bin\LoopMedic.exe and bin\LoopMedicTray.exe.' -ForegroundColor Green
+    if ($isTest) {
+        $pawn = @{ DisplayVersion = 'test' }
+    } else {
+        # ---------------------------------------------------------------- 1
+        Show-Step '1/6  Preparing files'
+        Get-ChildItem $here -Recurse -File | Unblock-File
+        Write-Host 'Files unblocked (Windows marks downloaded files as untrusted).'
+        # Built here, from the source in src\ and tray\, with the C# compiler that's part of Windows:
+        # no ready-made .exe is downloaded, and anyone can read exactly what runs.
+        Write-Host 'Building LoopMedic from its source code (uses the compiler built into Windows)...'
+        & (Join-Path $here 'build.ps1') | Out-Null
+        if (-not (Test-Path (Join-Path $here 'bin\LoopMedic.exe')) -or -not (Test-Path (Join-Path $here 'bin\LoopMedicTray.exe'))) {
+            Write-Host 'The build failed - see the messages above. Send them to whoever gave you this.' -ForegroundColor Red
+            Exit-Setup 1
+        }
+        Write-Host 'Built bin\LoopMedic.exe and bin\LoopMedicTray.exe.' -ForegroundColor Green
 
-    # ---------------------------------------------------------------- 2
-    Show-Step '2/6  Sensor driver (PawnIO)'
-    $pawn = Get-PawnIO
+        # ---------------------------------------------------------------- 2
+        Show-Step '2/6  Sensor driver (PawnIO)'
+        $pawn = Get-PawnIO
+    }
     if ($pawn) {
         Write-Host "PawnIO $($pawn.DisplayVersion) is installed." -ForegroundColor Green
     } else {
@@ -102,20 +117,41 @@ try {
 
     # ---------------------------------------------------------------- 3
     Show-Step '3/6  Your CPU cooler'
-    Add-Type -Path (Join-Path $here 'lhm\LibreHardwareMonitorLib.dll')
-    $c = New-Object LibreHardwareMonitor.Hardware.Computer
-    $c.IsCpuEnabled = $true
-    $c.IsMotherboardEnabled = $true
-    $c.IsControllerEnabled = $false   # leave USB coolers to their own app
-    $c.Open()
-    function Get-All {
-        $l = @()
-        foreach ($h in $c.Hardware) { $h.Update(); $l += $h.Sensors; foreach ($s in $h.SubHardware) { $s.Update(); $l += $s.Sensors } }
-        return $l
+    if ($isTest) {
+        $fdoc = Get-Content $FakeSensors -Raw | ConvertFrom-Json
+        $c = [pscustomobject]@{
+            Hardware = @(
+                [pscustomobject]@{ HardwareType = 'Motherboard'; Name = 'Test Motherboard' },
+                [pscustomobject]@{ HardwareType = 'Cpu'; Name = [string]$fdoc.cpuName }
+            )
+        }
+        $c | Add-Member -MemberType ScriptMethod -Name Close -Value { }
+        function Get-All {
+            return @($fdoc.sensors | ForEach-Object {
+                $hwType = $_.hw
+                [pscustomobject]@{
+                    Identifier = $_.id; Name = $_.name; SensorType = $_.type; Value = $_.value
+                    Hardware = [pscustomobject]@{ HardwareType = $hwType; Name = if ($hwType -eq 'Cpu') { $fdoc.cpuName } else { 'SuperIO' } }
+                }
+            })
+        }
+        $all = Get-All
+    } else {
+        Add-Type -Path (Join-Path $here 'lhm\LibreHardwareMonitorLib.dll')
+        $c = New-Object LibreHardwareMonitor.Hardware.Computer
+        $c.IsCpuEnabled = $true
+        $c.IsMotherboardEnabled = $true
+        $c.IsControllerEnabled = $false   # leave USB coolers to their own app
+        $c.Open()
+        function Get-All {
+            $l = @()
+            foreach ($h in $c.Hardware) { $h.Update(); $l += $h.Sensors; foreach ($s in $h.SubHardware) { $s.Update(); $l += $s.Sensors } }
+            return $l
+        }
+        $null = Get-All
+        Start-Sleep -Seconds 2
+        $all = Get-All
     }
-    $null = Get-All
-    Start-Sleep -Seconds 2
-    $all = Get-All
 
     # Shows the fan list and asks; while it waits, the speeds update every second (change the pump speed in
     # your cooler app and watch the number move). A plain list + Read-Host if the console can't redraw.
@@ -178,10 +214,11 @@ try {
     # Already installed? Offer to keep those settings if they still match this PC.
     $keep = $false
     # PumpGuard = LoopMedic's old name: an upgrade from it can keep its settings too
-    $oldPath = @('C:\ProgramData\LoopMedic\config.json', 'C:\ProgramData\PumpGuard\config.json') |
-        Where-Object { (Test-Path $_) -and (Test-TrustedFolder (Split-Path $_)) } | Select-Object -First 1
-    if (-not $oldPath) { $oldPath = 'C:\ProgramData\LoopMedic\config.json' }
-    if (Test-Path $oldPath) {
+    $oldPath = if ($isTest) { '' } else {
+        @('C:\ProgramData\LoopMedic\config.json', 'C:\ProgramData\PumpGuard\config.json') |
+            Where-Object { (Test-Path $_) -and (Test-TrustedFolder (Split-Path $_)) } | Select-Object -First 1
+    }
+    if ($oldPath -and (Test-Path $oldPath)) {
         try {
             $old = Get-Content $oldPath -Raw | ConvertFrom-Json
             $oldAir = [string]$old.CoolerType -eq 'air'
@@ -280,7 +317,9 @@ try {
     Show-Step '4/6  CPU temperature limit'
     # The same table the watchdog uses (cpu-limits.json): trip = max temp - 5 C, or the max itself held
     # longer for chips designed to sit at their limit. The temperature check can't be switched off.
-    $limits = Get-Content (Join-Path $here 'cpu-limits.json') -Raw | ConvertFrom-Json
+    $limFile = Join-Path $here 'cpu-limits.json'
+    if (-not (Test-Path $limFile)) { $limFile = Join-Path (Split-Path $PSScriptRoot) 'cpu-limits.json' }
+    $limits = Get-Content $limFile -Raw | ConvertFrom-Json
     function Get-ChipAdvice($e) {
         $tj = [double]$e.tjmax
         if ($e.runsAtLimit) {
@@ -422,6 +461,10 @@ try {
         Write-Host "Skipped. To set it up later, edit $mailLive (as administrator) and set Enabled to true."
     }
 
+    if ($isTest) {
+        Write-Host 'Test mode: config.json saved; skipping live install.'
+        Exit-Setup 0
+    }
     Write-Host ''
     Write-Host "That's all the questions." -ForegroundColor White
     if (-not (Read-YesNo 'Run the safe test and install LoopMedic (and its tray icon) so it runs at every startup?')) {
@@ -459,6 +502,10 @@ try {
         Remove-Item $testRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
 
+    if ($isTest) {
+        Write-Host 'Test mode: config.json saved; skipping live install.'
+        Exit-Setup 0
+    }
     Write-Host ''
     & (Join-Path $here 'Install-LoopMedic.ps1')
     Write-Host ''
