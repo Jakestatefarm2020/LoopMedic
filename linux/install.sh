@@ -8,7 +8,7 @@ if [ "$(id -u)" -eq 0 ]; then
     exit 1
 fi
 if ! command -v python3 >/dev/null 2>&1; then
-    echo "python3 is missing. On CachyOS/Arch: sudo pacman -S python"
+    echo "python3 is missing. Install it first: Arch: sudo pacman -S python | Debian/Ubuntu: sudo apt install python3 | Fedora: sudo dnf install python3 | openSUSE: sudo zypper install python3"
     exit 1
 fi
 exec python3 loopmedic/setup_loopmedic.py "$@"
