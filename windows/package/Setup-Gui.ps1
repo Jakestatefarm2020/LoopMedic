@@ -373,7 +373,7 @@ function Start-LoopMedicGui {
             $txtNtfySrv = New-Box 20 38 200 'https://ntfy.sh'
             $txtNtfyTopic = New-Box 228 38 220 ''
             $btnGen = New-Btn 'Random topic' 456 104 $false; $btnGen.Top = 37; $btnGen.Height = 25
-            $btnGen.Add_Click({ $ui.txtNtfyTopic.Text = 'loopmedic-' + [guid]::NewGuid().ToString('N').Substring(0, 12); $ui.chkNtfy.Checked = $true })
+            $btnGen.Add_Click({ $ui.txtNtfyTopic.Text = 'loopmedic-' + [guid]::NewGuid().ToString('N').Substring(0, 24); $ui.chkNtfy.Checked = $true })
             $body.Controls.AddRange(@($chkNtfy, $btnGen))
 
             $chkDisc = New-Object Windows.Forms.CheckBox; $chkDisc.SetBounds(0, 72, 560, 22); $chkDisc.Text = 'Discord webhook URL'; $chkDisc.Font = $fBold

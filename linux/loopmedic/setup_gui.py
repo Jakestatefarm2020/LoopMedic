@@ -132,7 +132,7 @@ def run_gui(smod):
     chk_ntfy = QCheckBox("ntfy phone push (free, no account)")
     ed_ntfy_srv = QLineEdit("https://ntfy.sh"); ed_ntfy_topic = QLineEdit()
     btn_gen = QPushButton("Random topic")
-    btn_gen.clicked.connect(lambda: (ed_ntfy_topic.setText("loopmedic-" + uuid.uuid4().hex[:12]), chk_ntfy.setChecked(True)))
+    btn_gen.clicked.connect(lambda: (ed_ntfy_topic.setText("loopmedic-" + uuid.uuid4().hex[:24]), chk_ntfy.setChecked(True)))
     r_ntfy = QHBoxLayout(); r_ntfy.addWidget(ed_ntfy_srv); r_ntfy.addWidget(ed_ntfy_topic); r_ntfy.addWidget(btn_gen)
     chk_disc = QCheckBox("Discord webhook URL"); ed_disc = QLineEdit()
     chk_smtp = QCheckBox("Email (SMTP)"); ed_srv = QLineEdit("smtp.gmail.com"); ed_usr = QLineEdit(); ed_pwd = QLineEdit(); ed_pwd.setEchoMode(QLineEdit.Password); ed_to = QLineEdit()
@@ -156,9 +156,14 @@ def run_gui(smod):
     def test_alert():
         with tempfile.NamedTemporaryFile("w", delete=False, suffix=".json") as tf:
             tf.write(build_mail()); tp = tf.name
-        r = subprocess.run([os.sys.executable, os.path.join(smod.HERE, "loopmedic.py"), "--test-mail", "--mail", tp], capture_output=True, text=True)
-        os.remove(tp)
-        lbl_ares.setText((r.stdout or r.stderr).strip())
+        try:
+            r = subprocess.run([os.sys.executable, os.path.join(smod.HERE, "loopmedic.py"), "--test-mail", "--mail", tp], capture_output=True, text=True)
+            lbl_ares.setText((r.stdout or r.stderr).strip())
+        finally:
+            try:
+                os.remove(tp)
+            except OSError:
+                pass
     btn_test.clicked.connect(test_alert)
 
     # Page 6: Safe test + install
