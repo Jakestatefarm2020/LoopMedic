@@ -1,12 +1,13 @@
 # LoopMedic
 
-**Powers your PC off if your CPU cooler stops, instead of letting the CPU sit at its thermal limit
-unnoticed.** Works with AIO / water coolers (it watches the pump) and air coolers (it watches the CPU
-fan). Setup asks which one you have.
+**Powers your PC off if your CPU cooler stops (Air Cooler, AIO, or Custom Liquid), instead of letting the CPU sit at its thermal limit unnoticed.** Works with **air coolers** (watches the CPU fan) as well as **AIOs and custom liquid loops** (watches the pump). Setup asks which cooler you have.
 
-<p align="center"><img src="docs/panel.png" alt="The LoopMedic tray panel: live pump speed and CPU temperature with graphs, trip limits, today's peaks and every fan header" width="340"></p>
+<p align="center">
+  <img src="docs/panel.png" alt="LoopMedic tray panel in AIO / Liquid Cooler mode (Neon Dark theme)" width="320">&nbsp;&nbsp;&nbsp;
+  <img src="docs/panel-air.png" alt="LoopMedic tray panel in Air Cooler mode showing CPU fan (Neon Dark theme)" width="320">
+</p>
 
-LoopMedic runs quietly from startup and checks your pump (or CPU fan) and the CPU temperature every 2 seconds.
+LoopMedic runs quietly from startup and checks your CPU cooler (pump or CPU fan) and CPU temperature every 2 seconds.
 
 | When...                                                  | for...                    | then...                                                 |
 |----------------------------------------------------------|---------------------------|---------------------------------------------------------|

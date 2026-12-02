@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="google-site-verification" content="PGz9kWQX_WmoZ5Z9qJ-a3He8hxUbNd-idZmLIzBN6is" />
   <link rel="icon" type="image/svg+xml" href="logo.svg" />
-  <title>LoopMedic — AIO Pump &amp; CPU Thermal Protection for Windows &amp; Linux</title>
-  <meta name="description" content="LoopMedic watches your AIO liquid cooler pump or CPU fan and powers your PC off cleanly if cooling fails, instead of letting your CPU cook at its thermal limit unnoticed. Open-source for Windows and Linux." />
-  <meta name="keywords" content="LoopMedic, AIO pump monitor, AIO failure shutdown, CPU thermal protection, liquid cooler watchdog, Windows tray monitor, Linux systemd watchdog" />
+  <title>LoopMedic — CPU Cooler (Air, AIO &amp; Liquid) Thermal Protection for Windows &amp; Linux</title>
+  <meta name="description" content="LoopMedic watches your CPU cooler—Air Cooler, AIO, or Custom Liquid—and powers your PC off cleanly if cooling fails, instead of letting your CPU cook at its thermal limit unnoticed. Open-source for Windows and Linux." />
+  <meta name="keywords" content="LoopMedic, CPU cooler monitor, air cooler fan failure, AIO pump monitor, liquid cooler watchdog, CPU thermal protection, Windows tray monitor, Linux systemd watchdog" />
   <link rel="canonical" href="https://jakestatefarm2020.github.io/LoopMedic/" />
 
-  <meta property="og:title" content="LoopMedic — AIO Pump &amp; CPU Thermal Protection" />
-  <meta property="og:description" content="Powers your PC off if your AIO pump or CPU fan stops, instead of letting the CPU sit at its thermal limit unnoticed. Windows + Linux." />
+  <meta property="og:title" content="LoopMedic — CPU Cooler (Air, AIO &amp; Liquid) Thermal Protection" />
+  <meta property="og:description" content="Powers your PC off if your CPU cooler stops (Air Cooler, AIO, or Custom Liquid), instead of letting the CPU sit at its thermal limit unnoticed. Windows + Linux." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://jakestatefarm2020.github.io/LoopMedic/" />
   <meta property="og:image" content="https://jakestatefarm2020.github.io/LoopMedic/panel.png" />
@@ -180,9 +180,9 @@
     <main>
       <section class="hero" style="margin-top:0;">
         <div>
-          <h1>Shut down cleanly before a dead AIO pump cooks your CPU.</h1>
+          <h1>Shut down cleanly before a dead CPU cooler cooks your processor.</h1>
           <p class="lead">
-            <strong>LoopMedic</strong> runs as a lightweight system watchdog on Windows and Linux. If your AIO pump stops or your CPU overheats, it gives you a 30-second countdown pop-up (cancelable) and powers the PC off—instead of leaving it idling at 95–100 °C.
+            <strong>LoopMedic</strong> runs as a lightweight system watchdog on Windows and Linux for <strong>Air Coolers, AIOs, and Custom Liquid Coolers</strong>. If your CPU fan or pump stops—or your CPU overheats—it gives you a 30-second countdown pop-up (cancelable) and powers the PC off instead of leaving it idling at 95–105 °C.
           </p>
           <div class="cta-row">
             <a class="btn primary" href="https://github.com/Jakestatefarm2020/LoopMedic/releases/latest">Download v2.5.0 (Win + Linux)</a>
@@ -195,8 +195,9 @@
             <span class="badge">Signed updates</span>
           </div>
         </div>
-        <div class="shot">
-          <img src="panel.png" alt="LoopMedic v2.4.2 tray panel showing Pump RPM, CPU temperature, GPU temperature, fan speeds, and ARMED status in Carbon theme" width="340" />
+        <div class="shot" style="gap:14px; flex-wrap:wrap;">
+          <img src="panel.png" alt="LoopMedic tray panel in AIO / Liquid Cooler mode (Neon Dark theme)" width="270" />
+          <img src="panel-air.png" alt="LoopMedic tray panel in Air Cooler mode showing CPU fan (Neon Dark theme)" width="270" />
         </div>
       </section>
 
@@ -204,12 +205,12 @@
         <h2>How LoopMedic protects your PC</h2>
         <div class="grid">
           <div class="card primary">
-            <h3>Stopped pump &amp; CPU thermal trips</h3>
-            <p>Watches motherboard tach + CPU temperature independently of the tray UI. Powers off if the pump stalls or CPU hits its thermal limit.</p>
+            <h3>Stopped cooler &amp; CPU thermal trips</h3>
+            <p>Watches your CPU fan or liquid pump + CPU temperature independently of the tray UI. Powers off if cooling stops or CPU hits its thermal limit.</p>
           </div>
           <div class="card primary">
-            <h3>AIO &amp; air-cooler support</h3>
-            <p>Works with AIO liquid coolers (pump header) or air coolers (CPU fan). Handles noisy tach spikes, sleep/resume, and never-spun boots.</p>
+            <h3>Air Cooler, AIO &amp; Liquid Cooler</h3>
+            <p>Dedicated modes for air coolers (CPU fan) and AIO / custom liquid loops (pump). Handles zero-RPM case curves, tach glitches, and sleep/resume.</p>
           </div>
           <div class="card">
             <h3>Power-off log &amp; monthly checkup</h3>
