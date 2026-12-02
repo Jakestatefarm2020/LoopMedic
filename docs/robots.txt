@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://jakestatefarm2020.github.io/LoopMedic/sitemap.xml

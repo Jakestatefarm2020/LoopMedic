@@ -21,9 +21,11 @@ how those chips are read, and why monitoring tools share a lock so they don't ge
 
 **Also:** a **power-off log** (the last 5 minutes of pump speed and CPU temperature, shown as graphs
 after a power-off, and a plain verdict if the PC ever went off unexpectedly) · a short **monthly checkup** ·
-your graphics card's temperature in the tray (view only) · optional email alerts through your own mail
-server · seven tray themes · a self-check at every boot and a self-test every month · an **experimental**
-early warning for a pump or fan that is slowly slowing down (off unless you turn it on in setup).
+your graphics card's temperature in the tray (view only) · **ntfy** phone push, **Discord** webhook, and
+optional SMTP email alerts · **dead case-fan warnings** with auto-learning zero-RPM curves · **seven tray
+themes** · a **guided GUI setup wizard** (with CLI fallback on Linux) · a self-check at every boot and a
+self-test every month · an **experimental** early warning for a pump or fan that is slowly slowing down
+(off unless you turn it on in setup).
 
 > **No warranty.** LoopMedic is an *extra* layer of protection on top of the ones your PC already has (BIOS
 > fan-fail and temperature shutdowns, the CPU's own thermal limits). It can miss a failure, and it can power
