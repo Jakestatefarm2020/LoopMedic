@@ -28,6 +28,11 @@ themes** · a **guided GUI setup wizard** (with CLI fallback on Linux) · a self
 self-test every month · an **experimental** early warning for a pump or fan that is slowly slowing down
 (off unless you turn it on in setup).
 
+<p align="center">
+  <img src="docs/power-off-log.png" alt="LoopMedic power-off log window showing 5-minute cooler and CPU graphs plus plain-English verdict after an unexpected power loss" width="460"><br>
+  <sub><em>Power-off log shown on the next boot after an unexpected power cut — 5 minutes of cooler speed &amp; CPU temperature plus a plain-English verdict.</em></sub>
+</p>
+
 > **No warranty.** LoopMedic is an *extra* layer of protection on top of the ones your PC already has (BIOS
 > fan-fail and temperature shutdowns, the CPU's own thermal limits). It can miss a failure, and it can power
 > your PC off when nothing is wrong. Use it at your own risk; see [LICENSE.md](LICENSE.md).
