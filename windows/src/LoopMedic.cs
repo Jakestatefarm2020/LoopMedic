@@ -14,7 +14,7 @@
 // power off now / heartbeat). Those files are only ever parsed as dates - never run.
 //
 // Testing switches (worker): --dry-run --once --duration N --simulate-pump N --simulate-healthy S
-//   --simulate-stall N --simulate-sleep N [--simulate-sleep-at S] --fake-sensors FILE --root DIR --no-eventlog
+//   --simulate-stall N --simulate-sleep N [--simulate-sleep-at S] --simulate-busy N [--simulate-busy-at S] --fake-sensors FILE --root DIR --no-eventlog
 //   --selftest-interval-hours H --selftest-min-uptime S --crash-after S --hang-after S
 
 using System;
@@ -35,7 +35,7 @@ using System.Web.Script.Serialization;
 [assembly: AssemblyDescription("LoopMedic watchdog - powers the PC off if the AIO pump stops or the CPU overheats")]
 [assembly: AssemblyCompany("Jake")]
 [assembly: AssemblyCopyright("(c) 2026 Jake")]
-[assembly: AssemblyVersion("2.5.1.0")]
+[assembly: AssemblyVersion("2.5.2.0")]
 
 namespace LoopMedic
 {
@@ -50,7 +50,7 @@ namespace LoopMedic
         public int StuckSeconds = 600;     // a reading that hasn't changed this long (pump: 3x) counts as stuck (tests make it short)
         public int FanStopSeconds = 60, FanCoolStopSeconds = 900, FanHotStopSeconds = 120;   // dead case-fan warning thresholds (tests make them short)
         public double FanLearnDays = 2.0;   // zero-RPM learning period (tests make it short)
-        public int Duration, SimulateStall, SimulateSleep, SimulateSleepAt = 10, SimulateHealthy, Delay = 30, CrashAfter, HangAfter, Parent;
+        public int Duration, SimulateStall, SimulateSleep, SimulateSleepAt = 10, SimulateBusy, SimulateBusyAt = 10, SimulateHealthy, Delay = 30, CrashAfter, HangAfter, Parent;
         public double SimulatePump = -1, SelfTestIntervalHours = 24 * 30, SelfTestMinUptime = 600, CheckupMinDays = Checkup.MinDays;
         public string FakeSensors, TripStarted, TripId, Reason = "", Kind = "pump";
         public List<string> PassThrough = new List<string>();   // what the supervisor hands to the worker
@@ -86,6 +86,8 @@ namespace LoopMedic
                     case "--simulate-stall": o.SimulateStall = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--simulate-sleep": o.SimulateSleep = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--simulate-sleep-at": o.SimulateSleepAt = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
+                    case "--simulate-busy": o.SimulateBusy = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
+                    case "--simulate-busy-at": o.SimulateBusyAt = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--simulate-healthy": o.SimulateHealthy = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--simulate-pump": o.SimulatePump = ParseDouble(next(), -1); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--crash-after": o.CrashAfter = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
@@ -118,7 +120,7 @@ namespace LoopMedic
 
     static class Program
     {
-        public const string Version = "2.5.1";
+        public const string Version = "2.5.2";
         public static Options Opt;
 
         static int Main(string[] args)
@@ -128,9 +130,10 @@ namespace LoopMedic
             Events.Enabled = !Opt.NoEventLog;
             try
             {
-                if (Opt.Mode == "poweroff") return PowerOff.Run(Opt);
                 if (Opt.Mode == "testmail") return Mail.TestNow(Paths.Root);
                 if (Opt.Mode == "applyupdate") return ApplyUpdate.Run(Opt);
+                Clock.RaisePriority();   // the power-off countdown, the watchdog and its supervisor
+                if (Opt.Mode == "poweroff") return PowerOff.Run(Opt);
                 if (Opt.Mode == "worker" || Opt.Once) return Watchdog.Run(Opt);
                 return Supervisor.Run(Opt);
             }
@@ -169,6 +172,30 @@ namespace LoopMedic
         public static double OffsetSeconds;
         public static double Mono { get { return sw.Elapsed.TotalSeconds; } }
         public static DateTime Now { get { return DateTime.Now.AddSeconds(OffsetSeconds); } }
+
+        // Total time this PC has spent asleep or hibernating since boot. GetTickCount64 counts sleep and
+        // QueryUnbiasedInterruptTime doesn't, so the difference grows only while the PC sleeps. That tells a real
+        // sleep apart from a long gap caused by a busy PC, which must never reset the trip timers.
+        [DllImport("kernel32.dll")] static extern ulong GetTickCount64();
+        [DllImport("kernel32.dll")] static extern bool QueryUnbiasedInterruptTime(out ulong unbiased100ns);
+        public static double SimulatedSleepSeconds;   // tests: --simulate-sleep adds to it
+        public static double AsleepTotal
+        {
+            get
+            {
+                ulong unbiased;
+                if (!QueryUnbiasedInterruptTime(out unbiased)) return SimulatedSleepSeconds;
+                return GetTickCount64() / 1000.0 - unbiased / 1e7 + SimulatedSleepSeconds;
+            }
+        }
+
+        // Run ahead of ordinary programs. Windows starts scheduled tasks below normal priority, so a game or a
+        // job using every core could hold the watchdog up for 20 s or more - just when the CPU runs hottest.
+        // LoopMedic needs only a sliver of CPU, so High costs nothing.
+        public static void RaisePriority()
+        {
+            try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.High; } catch { }
+        }
     }
 
     // ------------------------------------------------------------------ log + event viewer
@@ -2320,7 +2347,7 @@ namespace LoopMedic
             }
             bool seenSaved = pumpEverOk;
             double lastHeartbeat = Clock.Mono, cooldownUntil = 0, lastCheck = Clock.Mono;
-            DateTime lastCheckWall = Clock.Now;
+            double lastAsleepTotal = Clock.AsleepTotal;
             double? maxTemp = null, minRpm = null, maxRpm = null;
             double? accepted = null, pending = null;          // pump reading the watchdog believes / a jump waiting for confirmation
             int jumpHour = -1, jumpCount = 0, stallHour = -1, stallCount = 0, glitches = 0;
@@ -2333,7 +2360,7 @@ namespace LoopMedic
             const double TestEverySeconds = 300;
             double lastTestStartMono = double.NegativeInfinity;
             DateTime lastTestHandled = Clock.Now;
-            bool wasPaused = false, stallSimDone = false;
+            bool wasPaused = false, stallSimDone = false, busySimDone = false;
             double pauseEndMono = 0; DateTime pauseFileWritten = DateTime.MinValue; DateTime? pauseUntilWall = null;
             string lastDegradedText = "", lastDegradedMail = "";
             // monthly self-test
@@ -2369,7 +2396,12 @@ namespace LoopMedic
             while (true)
             {
                 Thread.Sleep(TimeSpan.FromSeconds(pollSeconds));
-                if (o.SimulateSleep > 0 && !sleepSimDone && Clock.Mono - started >= o.SimulateSleepAt) { sleepSimDone = true; Thread.Sleep(TimeSpan.FromSeconds(o.SimulateSleep)); }
+                if (o.SimulateSleep > 0 && !sleepSimDone && Clock.Mono - started >= o.SimulateSleepAt)
+                {
+                    sleepSimDone = true; Thread.Sleep(TimeSpan.FromSeconds(o.SimulateSleep));
+                    Clock.SimulatedSleepSeconds += o.SimulateSleep;
+                }
+                if (o.SimulateBusy > 0 && !busySimDone && Clock.Mono - started >= o.SimulateBusyAt) { busySimDone = true; Thread.Sleep(TimeSpan.FromSeconds(o.SimulateBusy)); }
                 double readStart = Clock.Mono;
                 if (o.SimulateStall > 0 && !stallSimDone && readStart - started >= 4) { stallSimDone = true; Thread.Sleep(TimeSpan.FromSeconds(o.SimulateStall)); }
                 if (o.CrashAfter > 0 && readStart - started >= o.CrashAfter) { Log.Write("TEST: simulated crash."); Environment.Exit(1); }
@@ -2392,29 +2424,36 @@ namespace LoopMedic
 
                 // Stalls: a check should land every PollSeconds; log when 10 s or more go by without one.
                 double gap = now - lastCheck;
-                double wallGap = (wall - lastCheckWall).TotalSeconds;
-                if (gap >= 10)
+                double asleepNow = Clock.AsleepTotal;
+                double slept = asleepNow - lastAsleepTotal;
+                lastAsleepTotal = asleepNow;
+                if (gap >= 10 || slept >= 10)
                 {
                     lastWakeMono = now;   // after a sleep or a long stall, readings settle before health sampling resumes
-                    if (stallHour != wall.Hour) { stallHour = wall.Hour; stallCount = 0; }
-                    stallCount++;
-                    // A quick sensor read inside a long gap means the whole PC paused (sleep), not the read.
-                    bool asleep = gap >= 300 || wallGap >= 300 || now - readStart < gap / 2;
-                    string why = asleep ? "PC probably asleep" :"the sensor read itself took " + (now - readStart).ToString("0.0", CultureInfo.InvariantCulture) + " s";
-                    if (stallCount <= 20) Log.Write("Stalled: no check for " + gap.ToString("0", CultureInfo.InvariantCulture) + " s (" + why + ").");
-                    // Only after a sleep: a slow sensor read is NOT a sleep, and resetting the timers then could
-                    // hold off a real trip for as long as the reads stay slow.
-                    if (asleep)
+                    if (slept >= 10)
                     {
-                        if (pumpBadSince.HasValue || hotSince.HasValue || neverSpunSince.HasValue)
-                            Log.Write("Woke up while watching - the watch starts again after " + F(WakeGraceSeconds) + " s to settle.");
+                        // A real sleep (Windows counted it as time asleep): every trip timer starts again.
+                        Log.Write("Woke up from sleep (" + slept.ToString("0", CultureInfo.InvariantCulture) + " s)" +
+                            (pumpBadSince.HasValue || hotSince.HasValue || neverSpunSince.HasValue ? " while watching - the watch starts again" : "") +
+                            "; " + F(WakeGraceSeconds) + " s to settle.");
                         pumpBadSince = null; hotSince = null; neverSpunSince = null;
                         pumpNullSince = null; tempNullSince = null; pumpSlowSince = null;
                         wakeGraceUntil = now + WakeGraceSeconds;
                     }
-                    else if (stallCount == 21) Log.Write("Stalled: more than 20 this hour - not logging the rest until the next hour.");
+                    else
+                    {
+                        // Awake the whole time: the PC was too busy to run LoopMedic, or the sensor read was slow.
+                        // The trip timers keep running - resetting them could hold off a real trip.
+                        if (stallHour != wall.Hour) { stallHour = wall.Hour; stallCount = 0; }
+                        stallCount++;
+                        double read = now - readStart;
+                        string why = read >= gap / 2 ? "the sensor read itself took " + read.ToString("0.0", CultureInfo.InvariantCulture) + " s"
+                                                     : "the PC was too busy to run LoopMedic";
+                        if (stallCount <= 20) Log.Write("Stalled: no check for " + gap.ToString("0", CultureInfo.InvariantCulture) + " s (" + why + ").");
+                        else if (stallCount == 21) Log.Write("Stalled: more than 20 this hour - not logging the rest until the next hour.");
+                    }
                 }
-                lastCheck = now; lastCheckWall = wall;
+                lastCheck = now;
                 double elapsed = now - started;
 
                 // ---- pump reading + the jump rule ----
@@ -3329,20 +3368,23 @@ namespace LoopMedic
                 Process w;
                 try { w = Process.Start(new ProcessStartInfo(Paths.Exe, string.Join(" ", args.Select(Watchdog.Quote))) { UseShellExecute = false, CreateNoWindow = true }); }
                 catch (Exception e) { Log.Write("Supervisor: couldn't start the watchdog (" + e.Message + ") - retrying in 10 s."); Thread.Sleep(10000); continue; }
-                double startedAt = Clock.Mono, lastChange = Clock.Mono, lastTick = Clock.Mono;
+                double startedAt = Clock.Mono, lastChange = Clock.Mono, lastTick = Clock.Mono, lastAsleep = Clock.AsleepTotal;
                 DateTime lastStamp = StatusStamp();
                 bool hung = false;
                 while (!w.WaitForExit(1000))
                 {
-                    // This loop ticks every second. A much longer gap means the PC was asleep (the clock
-                    // keeps counting through sleep): give the watchdog a fresh 30 s instead of calling it hung.
-                    double tick = Clock.Mono;
+                    // This loop ticks every second. A much longer gap means the PC was asleep, or too busy to run
+                    // us: give the watchdog a fresh 30 s instead of calling it hung (it was held up too).
+                    double tick = Clock.Mono, asleep = Clock.AsleepTotal;
                     if (tick - lastTick > 10)
                     {
-                        Log.Write("Supervisor: PC was asleep for about " + (tick - lastTick).ToString("0", CultureInfo.InvariantCulture) + " s - giving the watchdog a fresh 30 s.");
+                        string secs = (tick - lastTick).ToString("0", CultureInfo.InvariantCulture);
+                        Log.Write(asleep - lastAsleep >= 10
+                            ? "Supervisor: PC was asleep for about " + secs + " s - giving the watchdog a fresh 30 s."
+                            : "Supervisor: held up for " + secs + " s (the PC was too busy) - giving the watchdog a fresh 30 s.");
                         lastChange = tick;
                     }
-                    lastTick = tick;
+                    lastTick = tick; lastAsleep = asleep;
                     DateTime s = StatusStamp();
                     if (s != lastStamp) { lastStamp = s; lastChange = Clock.Mono; }
                     if (Clock.Mono - startedAt > 60 && Clock.Mono - lastChange > 30)

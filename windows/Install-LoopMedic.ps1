@@ -163,7 +163,8 @@ function Register-LoopMedicTask {
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) `
-        -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
+        -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew `
+        -Priority 4   # normal, not the task default (below normal); LoopMedic.exe also raises itself to High
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $triggers -Principal $principal -Settings $settings `
         -Description 'LoopMedic by Jake. Powers the PC off if the AIO pump stops or the CPU overheats. Log: C:\ProgramData\LoopMedic\loopmedic.log' | Out-Null
     Start-ScheduledTask -TaskName $TaskName

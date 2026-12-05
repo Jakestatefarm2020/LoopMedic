@@ -2,6 +2,25 @@
 
 LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers and rules.
 
+## 2.5.2 — 2026-12-05
+
+A busy PC can no longer hold LoopMedic up, and setup explains a wrong download instead of failing.
+
+- **Runs at high priority.** Windows starts scheduled tasks below normal priority, so a program using every
+  CPU core (a game, a render, a big compile) could hold the watchdog up for 15–25 seconds at a time - just
+  when the CPU runs hottest. LoopMedic now raises itself to High priority, and the installer creates its task
+  at normal priority. It still uses only a sliver of CPU.
+- **A busy PC is no longer mistaken for sleep.** A long gap between checks used to be taken for sleep, which
+  restarted the pump and heat timers and added 20 s to settle, so a real trip during a busy spell could come
+  30+ s late. LoopMedic now asks Windows how long the PC actually slept; a busy-PC gap keeps every timer
+  running. The log says which it was ("Woke up from sleep" or "the PC was too busy to run LoopMedic").
+- **Setup spots GitHub's source-code download.** The green "Code > Download ZIP" button gives the source
+  without the sensor library, and setup then failed at every step. It now says so, nothing is installed, and
+  it offers to open the Releases page.
+- **Setup stops cleanly on an error.** A failed build stops at step 1 with the reason, and any other error
+  shows a plain message instead of .NET's "Unhandled exception" box (whose Continue button let setup carry
+  on into more errors).
+
 ## 2.5.1 — 2026-12-01
 
 Case-fan warning fixes (still warning only, never a trip).

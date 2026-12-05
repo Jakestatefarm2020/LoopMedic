@@ -565,8 +565,8 @@ def t_sleep_restarts_trip_timers():
     time.sleep(7); r.push(pump=0)
     time.sleep(31); st1 = r.status()          # ~9 s after waking
     r.wait(); log = r.log(); p = []
-    expect("PC probably asleep" in log, "sleep detected", p)
-    expect("Woke up while watching" in log, "watch restarted after waking", p)
+    expect("Woke up from sleep (15 s) while watching - the watch starts again" in log, "sleep detected, watch restarted", p)
+    expect("too busy" not in log, "a sleep isn't called a busy PC", p)
     expect(st1["state"] != "TRIPPED", f"no instant trip after waking: {st1['state']}", p)
     expect("DRY RUN - trip: pump at 0 rpm" in log, "dead pump still trips after the settle time", p)
     return p
@@ -615,7 +615,33 @@ def t_tray_version_mismatch_logged():
 def t_stall_logged():
     r = Rig("stall").start("--simulate-stall", 9, duration=22)
     r.wait(); p = []
-    expect("Stalled: no check for" in r.log(), "stall line", p)
+    expect("Stalled: no check for" in r.log() and "the sensor read itself took" in r.log(), "slow-read stall line", p)
+    return p
+
+
+def t_busy_stall_keeps_trip_timers():
+    # 2.5.2: a PC too busy to run LoopMedic (a job on every core) is NOT a sleep. Before, a 15-25 s hold-up was
+    # taken for one: the pump watch restarted and a 20 s settle time began, delaying a real trip by 30 s or more.
+    # Now the watch keeps going: the pump read 0 before and after the hold-up, so it trips straight away.
+    r = Rig("busy_stall", temp=70).start("--simulate-busy", 15, "--simulate-busy-at", 14, duration=34)
+    time.sleep(7); r.push(pump=0)
+    r.wait(); log = r.log(); p = []
+    expect("Stalled: no check for 1" in log and "the PC was too busy to run LoopMedic" in log, "busy stall logged as busy", p)
+    expect("Woke up" not in log, "no sleep reset after a busy stall", p)
+    expect("DRY RUN - trip: pump at 0 rpm" in log, "the trip fires right after the hold-up (no settle time)", p)
+    return p
+
+
+def t_runs_at_high_priority():
+    # 2.5.2: Windows starts scheduled tasks below normal priority; the supervisor and the watchdog raise
+    # themselves to High so busy programs can't hold them up.
+    r = Rig("priority").start(duration=14, supervise=True)
+    time.sleep(7)
+    out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                          "Get-CimInstance Win32_Process -Filter \"Name='LoopMedic.exe'\" | Where-Object { $_.CommandLine -like '*" + r.root + "*' } | "
+                          "ForEach-Object { (Get-Process -Id $_.ProcessId).PriorityClass }"], capture_output=True, text=True).stdout.split()
+    r.wait(); p = []
+    expect(len(out) == 2 and all(x == "High" for x in out), f"supervisor + watchdog run at High: {out}", p)
     return p
 
 

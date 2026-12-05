@@ -17,6 +17,18 @@ function Start-LoopMedicGui {
     Add-Type -AssemblyName System.Drawing
     Add-Type -AssemblyName System.Security
     [System.Windows.Forms.Application]::EnableVisualStyles()
+    # An error in a step shows a plain message instead of .NET's "Unhandled exception" box, whose Continue button
+    # skipped the rest of the step and let setup carry on into more errors.
+    try { [Windows.Forms.Application]::SetUnhandledExceptionMode([Windows.Forms.UnhandledExceptionMode]::CatchException) } catch { }
+    [Windows.Forms.Application]::add_ThreadException({
+        param($s, $e)
+        $msg = $e.Exception.Message
+        try { if ($ui.p1Log -and $st.Page -eq 1) { $ui.p1Log.AppendText("Problem: $msg`r`n") } } catch { }
+        try { if ($ui.p6Log -and $st.Page -eq 6) { $ui.p6Log.AppendText("Problem: $msg`r`n"); $btnBack.Enabled = $true } } catch { }
+        [Windows.Forms.MessageBox]::Show("Setup hit a problem and stopped this step:`n`n$msg`n`n" +
+            'Nothing is installed until step 6 says Done. Close setup and run Install.bat again; if it keeps happening, ' +
+            'report it on the LoopMedic GitHub page with this message.', 'LoopMedic Setup', 'OK', 'Error') | Out-Null
+    })
 
     $cBg     = [Drawing.Color]::FromArgb(10, 11, 13)
     $cCard   = [Drawing.Color]::FromArgb(20, 22, 26)
@@ -525,9 +537,13 @@ function Start-LoopMedicGui {
         } else {
             $ui.p1Log.AppendText("Unblocking files and building LoopMedic...`r`n")
             [Windows.Forms.Application]::DoEvents()
-            Get-ChildItem $Here -Recurse -File | Unblock-File
-            & (Find-Asset 'build.ps1') | Out-Null
-            if ((Test-Path $exe) -and (Test-Path $tray)) {
+            $buildError = $null
+            try {
+                Get-ChildItem $Here -Recurse -File | Unblock-File
+                & (Find-Asset 'build.ps1') | Out-Null
+            } catch { $buildError = $_.Exception.Message }
+            if ($buildError) { $ui.p1Log.AppendText("$buildError`r`n") }
+            if (-not $buildError -and (Test-Path $exe) -and (Test-Path $tray)) {
                 $st.Built = $true
                 $ui.p1Log.AppendText("Built bin\LoopMedic.exe and bin\LoopMedicTray.exe.`r`n")
             } else {

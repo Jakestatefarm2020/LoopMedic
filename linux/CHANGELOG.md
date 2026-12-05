@@ -2,6 +2,14 @@
 
 LoopMedic for Linux. The Windows version (../windows) keeps the same version numbers and rules.
 
+## 2.5.2 — 2026-12-05
+
+Same version as Windows 2.5.2. The Linux service already ran at a raised priority and already told sleep apart
+from a busy PC, so the only change here is the log wording.
+
+- **Clearer stall lines.** A long gap between checks now says "the PC was too busy to run LoopMedic" when the
+  sensor read itself was quick, instead of always blaming the read.
+
 ## 2.5.1 — 2026-12-01
 
 Case-fan warning fixes (still warning only, never a trip).

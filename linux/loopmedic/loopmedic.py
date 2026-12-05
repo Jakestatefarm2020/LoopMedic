@@ -56,7 +56,7 @@ import time
 from datetime import datetime, timedelta
 from email.message import EmailMessage
 
-VERSION = "2.5.1"
+VERSION = "2.5.2"
 GPU_CHIPS = {"amdgpu", "radeon", "nouveau", "nvidia", "i915", "xe"}
 CPU_CHIPS = ("k10temp", "zenpower", "coretemp")
 TIMER_UNIT = "loopmedic-poweroff"
@@ -2387,7 +2387,10 @@ def main(argv=None):
                     stall_hour, stall_count = now.hour, 0
                 stall_count += 1
                 if stall_count <= 20:
-                    log(f"Stalled: no check for {gap:.0f} s (the sensor read itself took {mono - read_start:.1f} s).")
+                    read = mono - read_start
+                    why = (f"the sensor read itself took {read:.1f} s" if read >= gap / 2
+                           else "the PC was too busy to run LoopMedic")
+                    log(f"Stalled: no check for {gap:.0f} s ({why}).")
                 elif stall_count == 21:
                     log("Stalled: more than 20 this hour - not logging the rest until the next hour.")
 

@@ -39,7 +39,11 @@ self-test every month · an **experimental** early warning for a pump or fan tha
 
 ## Download
 
-From the [Releases](../../releases) page:
+From the [latest release](../../releases/latest), under **Assets**:
+
+> [!IMPORTANT]
+> Don't use GitHub's green **Code → Download ZIP** button. That's the source code only, without the sensor
+> library LoopMedic needs, so setup can't run from it.
 
 - **Windows 10 / 11:** `LoopMedic.zip` - unzip, run `Install.bat`, follow the setup.
   Guide: [windows/package/README.txt](windows/package/README.txt)

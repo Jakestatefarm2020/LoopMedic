@@ -40,11 +40,37 @@ function Read-YesNo([string]$q) {
 }
 function Get-PawnIO { Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO' -ErrorAction SilentlyContinue }
 
+# GitHub's green "Code > Download ZIP" button gives the source code without the sensor library (it isn't kept in git).
+# Setup can't work from that, so say so plainly and point to the Releases page instead of failing at every step.
+function Test-SourceDownload {
+    foreach ($d in $here, (Split-Path $here)) {
+        if (Test-Path (Join-Path $d 'lhm\LibreHardwareMonitorLib.dll')) { return $false }
+    }
+    return $true
+}
+$ReleasesUrl = 'https://github.com/Jakestatefarm2020/LoopMedic/releases/latest'
+$SourceDownloadText = "This folder is LoopMedic's source code, not the installer.`n`n" +
+    "GitHub's green 'Code > Download ZIP' button gives only the source, which is missing the sensor library LoopMedic needs. " +
+    "Nothing has been installed.`n`nInstead, download LoopMedic.zip from the Releases page, unzip it and run Install.bat."
+
 try {
     $isTest = [bool]$FakeSensors
     if (-not $isTest) {
         $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
         if (-not $admin) { Write-Host 'Please start setup with Install.bat (it asks for admin).' -ForegroundColor Red; Exit-Setup 1 }
+        if (Test-SourceDownload) {
+            if ($Cli) {
+                Write-Host $SourceDownloadText -ForegroundColor Yellow
+                Write-Host $ReleasesUrl
+                Exit-Setup 1
+            }
+            Add-Type -AssemblyName System.Windows.Forms
+            $answer = [Windows.Forms.MessageBox]::Show($SourceDownloadText + "`n`nOpen the Releases page now?", 'LoopMedic Setup',
+                'YesNo', 'Warning')
+            # explorer.exe opens the page in the signed-in user's browser, not an admin one
+            if ($answer -eq 'Yes') { Start-Process explorer.exe -ArgumentList $ReleasesUrl }
+            exit 1
+        }
         $guiScript = Join-Path $here 'Setup-Gui.ps1'
         if (-not $Cli -and (Test-Path $guiScript)) {
             . $guiScript
