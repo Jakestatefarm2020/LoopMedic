@@ -6,8 +6,11 @@ param([string]$LhmDir = '', [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 if (-not $OutDir) { $OutDir = Join-Path $here 'bin' }
-$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-if (-not (Test-Path $csc)) { $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
+# The Windows folder comes from Windows, not from $env:WINDIR: any program running as the user can change that
+# variable, and this script also runs as admin during an update.
+$win = [Environment]::GetFolderPath('Windows')
+$csc = Join-Path $win 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (-not (Test-Path $csc)) { $csc = Join-Path $win 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
 if (-not (Test-Path $csc)) { throw "The .NET Framework 4 C# compiler isn't on this PC ($csc)." }
 if (-not $LhmDir) {
     $LhmDir = @((Join-Path $here 'lhm'), (Join-Path $here '..\tools\LibreHardwareMonitor-0.9.6')) |
@@ -41,7 +44,7 @@ if ((Resolve-Path $LhmDir).Path -ne (Resolve-Path -LiteralPath $binLhm -ErrorAct
 $out2 = Join-Path $OutDir 'LoopMedicTray.exe'
 $trayArgs = @('/target:winexe', "/out:$out2", '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll')
 # Windows toast notifications (WinRT): the metadata ships with Windows 10/11.
-$wm = Join-Path $env:WINDIR 'System32\WinMetadata'
+$wm = Join-Path $win 'System32\WinMetadata'
 $trayArgs += @("/r:$(Join-Path $wm 'Windows.UI.winmd')", "/r:$(Join-Path $wm 'Windows.Data.winmd')", "/r:$(Join-Path $wm 'Windows.Foundation.winmd')",
                "/r:$(Join-Path $fw 'System.Runtime.dll')", "/r:$(Join-Path $fw 'System.Runtime.WindowsRuntime.dll')",
                '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll')   # update download: unzip

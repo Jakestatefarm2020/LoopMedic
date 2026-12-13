@@ -2,6 +2,17 @@
 
 LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers and rules.
 
+## 2.5.3 — unreleased
+
+Security fixes, found in a review of our own code. No known abuse. Protection itself is unchanged.
+
+- **Updates ignore changed environment settings.** An update builds the new version as administrator, and found
+  the Windows compiler through a setting (`WINDIR`) that any program running as you can change. A malicious
+  program already on the PC could have pointed it at its own file and waited for you to approve an update. The
+  Windows folder now comes from Windows itself, and the updater starts with a fresh set of settings.
+- **The email settings file is locked before it's filled in**, and on every Windows language. Before, on a
+  non-English Windows other users of the PC could read it until LoopMedic locked it at its first start.
+
 ## 2.5.2 — 2026-12-05
 
 A busy PC can no longer hold LoopMedic up, and setup explains a wrong download instead of failing.

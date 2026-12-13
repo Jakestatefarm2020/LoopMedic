@@ -919,6 +919,49 @@ def t_update_test_switches_need_dry_run():
     return p
 
 
+def t_update_environment_is_clean():
+    # 2.5.3: the user's environment variables (any of their programs can change them) never reach the admin update
+    d, z, sig = update_pkg("upd_env", "9.9.9")
+    bad = os.path.join(d, "planted")
+    env = dict(os.environ, WINDIR=bad, COR_PROFILER_PATH=bad, PSModulePath=bad, LOOPMEDIC_PLANTED=bad,
+               PATH=bad + ";" + os.environ["PATH"])
+    r = subprocess.run([EXE, "--apply-update", "--package", z, "--sig", sig, "--apply-dry-run", "--root", d,
+                        "--test-key", test_key()[2]], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, env=env)
+    got = {k.lower(): v for k, v in re.findall(r"DRY RUN - env ([^=\r\n]+)=([^\r\n]*)", r.stdout)}
+    p = []
+    expect(r.returncode == 0 and "systemroot" in got, f"dry run lists the environment: rc {r.returncode}, {r.stdout.strip()[-200:]}", p)
+    leaked = sorted(k for k, v in got.items() if "planted" in (k + v).lower())
+    expect(not leaked, f"nothing planted is passed on (got {leaked})", p)
+    expect(os.path.exists(os.path.join(got.get("windir", ""), "System32", "icacls.exe")), f"windir is the real one ({got.get('windir')})", p)
+    return p
+
+
+def t_build_ignores_changed_windir():
+    # 2.5.3: build.ps1 (admin during an update) must use Windows' own compiler, not one WINDIR points at
+    d = os.path.join(BASE, "build_windir")
+    fake = os.path.join(d, "fakewin", "Microsoft.NET", "Framework64", "v4.0.30319")
+    os.makedirs(fake)
+    marker = os.path.join(d, "fake-ran.txt")
+    src = os.path.join(d, "fake.cs")
+    with open(src, "w", encoding="utf-8") as f:
+        f.write('class P { static int Main() { System.IO.File.WriteAllText(@"' + marker + '", "ran"); return 0; } }')
+    import ctypes
+    buf = ctypes.create_unicode_buffer(260)
+    ctypes.windll.kernel32.GetSystemWindowsDirectoryW(buf, 260)
+    win = buf.value
+    real = os.path.join(win, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe")
+    subprocess.run([real, "/nologo", "/out:" + os.path.join(fake, "csc.exe"), src], check=True, capture_output=True, timeout=60)
+    out = os.path.join(d, "out")
+    r = subprocess.run([os.path.join(win, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-ExecutionPolicy", "Bypass",
+                        "-File", os.path.join(REPO, "build.ps1"), "-OutDir", out],
+                       capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, env=dict(os.environ, WINDIR=os.path.join(d, "fakewin")))
+    p = []
+    expect(not os.path.exists(marker), "the planted compiler never ran", p)
+    expect(r.returncode == 0 and os.path.exists(os.path.join(out, "LoopMedic.exe")) and os.path.exists(os.path.join(out, "LoopMedicTray.exe")),
+           f"both programs still build: rc {r.returncode}, {(r.stdout + r.stderr).strip()[-300:]}", p)
+    return p
+
+
 def t_update_keys_match():
     tray = open(os.path.join(REPO, "tray", "LoopMedicTray.cs"), encoding="utf-8").read()
     exe = open(VERSION_SRC, encoding="utf-8").read()

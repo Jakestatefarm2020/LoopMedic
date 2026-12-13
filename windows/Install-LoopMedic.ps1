@@ -234,10 +234,16 @@ try {
     #      typed-in password as soon as it sees it, and locks the file to SYSTEM + Administrators.
     $mailDest = Join-Path $Dest 'mail.json'
     $mailNew = Join-Path $Src 'mail.json'
+    # Locked to SYSTEM + Administrators BEFORE anything goes in it (it may hold a typed-in password). SIDs, not
+    # names: "Administrators" is called something else on a non-English Windows.
+    $mailIsNew = -not (Test-Path -LiteralPath $mailDest)
+    if ($mailIsNew) { New-Item -ItemType File $mailDest | Out-Null }
+    & icacls.exe $mailDest /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Couldn't lock down $mailDest (icacls exit $LASTEXITCODE)." }
     if (Test-Path $mailNew) {
         Copy-Item $mailNew $mailDest -Force
         Remove-Item $mailNew -Force -ErrorAction SilentlyContinue
-    } elseif (-not (Test-Path $mailDest)) {
+    } elseif ($mailIsNew) {
         @'
 {
   "_read_me": "LoopMedic email alerts (optional). Fill in your mail server, set Enabled to true and save. Open this file in Notepad run as administrator. LoopMedic picks up the change within seconds - no restart. Type the password as plain text: LoopMedic encrypts it as soon as it sees it (a copied file is useless on another PC; on this PC the real protection is that this file is admin-only - use an app password). Then right-click the tray icon > Send a test email.",
@@ -256,7 +262,6 @@ try {
 }
 '@ | Set-Content $mailDest -Encoding UTF8
     }
-    & icacls.exe $mailDest /inheritance:r /grant:r 'SYSTEM:F' 'Administrators:F' | Out-Null
 
     # control\ is the one folder users may write: the tray app drops pause/test/cancel requests here.
     # The watchdog only ever reads dates out of these files.

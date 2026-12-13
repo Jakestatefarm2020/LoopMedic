@@ -56,7 +56,11 @@ try {
     Get-ChildItem $here -Recurse -File | Unblock-File
 
     Write-Host '1/3  Building...'
-    & (Join-Path $here 'build.ps1') | Out-Null
+    # The compiler's temporary files go in this folder (admin-only during an update), not the user's Temp folder.
+    $oldTemp = $env:TEMP; $oldTmp = $env:TMP
+    $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Force (Join-Path $here 'build-temp')).FullName
+    try { & (Join-Path $here 'build.ps1') | Out-Null }
+    finally { $env:TEMP = $oldTemp; $env:TMP = $oldTmp }
     foreach ($f in 'bin\LoopMedic.exe', 'bin\LoopMedicTray.exe') {
         if (-not (Test-Path (Join-Path $here $f))) { throw "Build failed: $f is missing." }
     }

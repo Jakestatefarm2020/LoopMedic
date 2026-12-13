@@ -2,6 +2,10 @@
 
 LoopMedic for Linux. The Windows version (../windows) keeps the same version numbers and rules.
 
+## 2.5.3 — unreleased
+
+Same version as Windows 2.5.3, which fixes two Windows-only security problems. Nothing changes on Linux.
+
 ## 2.5.2 — 2026-12-05
 
 Same version as Windows 2.5.2. The Linux service already ran at a raised priority and already told sleep apart

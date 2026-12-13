@@ -35,7 +35,7 @@ using System.Web.Script.Serialization;
 [assembly: AssemblyDescription("LoopMedic watchdog - powers the PC off if the AIO pump stops or the CPU overheats")]
 [assembly: AssemblyCompany("Jake")]
 [assembly: AssemblyCopyright("(c) 2026 Jake")]
-[assembly: AssemblyVersion("2.5.2.0")]
+[assembly: AssemblyVersion("2.5.3.0")]
 
 namespace LoopMedic
 {
@@ -120,7 +120,7 @@ namespace LoopMedic
 
     static class Program
     {
-        public const string Version = "2.5.2";
+        public const string Version = "2.5.3";
         public static Options Opt;
 
         static int Main(string[] args)
@@ -3194,14 +3194,54 @@ namespace LoopMedic
                 string psDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0");
                 string ps = Path.Combine(psDir, "powershell.exe");
                 string args = "-NoProfile -ExecutionPolicy Bypass -File " + Watchdog.Quote(script) + (o.AllowDowngrade ? " -AllowDowngrade" : "");
-                if (dry) { Say("DRY RUN - would run: " + ps + " " + args); return 0; }
                 var psi = new ProcessStartInfo(ps, args) { UseShellExecute = false, WorkingDirectory = pkgDir };
-                psi.EnvironmentVariables["PSModulePath"] = Path.Combine(psDir, "Modules");
+                CleanEnvironment(psi.EnvironmentVariables, psDir);
+                if (dry)
+                {
+                    Say("DRY RUN - would run: " + ps + " " + args);
+                    foreach (System.Collections.DictionaryEntry v in psi.EnvironmentVariables) Say("DRY RUN - env " + v.Key + "=" + v.Value);
+                    return 0;
+                }
                 Process.Start(psi);   // shares this console window; this exe exits so the installer can replace it
                 return 0;
             }
             catch (Refused r) { Fail(r.Message, dry); return r.Code; }
             catch (Exception e) { Fail("Update failed: " + e.Message, dry); return 6; }
+        }
+
+        // Any program running as the user can set that user's environment variables, and an admin process started
+        // from the tray gets them too: WINDIR pointing at another "Windows" folder, PATH, a .NET profiler DLL
+        // (COR_PROFILER). So the admin PowerShell gets a fresh set, with folders asked from Windows itself.
+        static void CleanEnvironment(System.Collections.Specialized.StringDictionary env, string psDir)
+        {
+            string arch = env["PROCESSOR_ARCHITECTURE"];
+            string sys = Environment.GetFolderPath(Environment.SpecialFolder.System);
+            string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string data = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+            string temp = Path.Combine(local, "Temp");
+            env.Clear();
+            env["SystemRoot"] = win;
+            env["windir"] = win;
+            env["SystemDrive"] = Path.GetPathRoot(win).TrimEnd('\\');
+            env["ComSpec"] = Path.Combine(sys, "cmd.exe");
+            env["PATH"] = string.Join(";", new[] { sys, win, Path.Combine(sys, "Wbem"), psDir });
+            env["PATHEXT"] = ".COM;.EXE;.BAT;.CMD";
+            env["PSModulePath"] = Path.Combine(psDir, "Modules");
+            env["ProgramData"] = data;
+            env["ALLUSERSPROFILE"] = data;
+            env["ProgramFiles"] = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            env["CommonProgramFiles"] = Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles);
+            env["USERPROFILE"] = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            env["APPDATA"] = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            env["LOCALAPPDATA"] = local;
+            env["TEMP"] = temp;
+            env["TMP"] = temp;
+            env["USERNAME"] = Environment.UserName;
+            env["USERDOMAIN"] = Environment.UserDomainName;
+            env["COMPUTERNAME"] = Environment.MachineName;
+            env["OS"] = "Windows_NT";
+            if (!string.IsNullOrEmpty(arch)) env["PROCESSOR_ARCHITECTURE"] = arch;
         }
 
         static void Say(string text) { Log.Write(text, "[update] "); try { Console.WriteLine(text); } catch { } }
