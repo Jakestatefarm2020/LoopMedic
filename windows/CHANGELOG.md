@@ -2,6 +2,19 @@
 
 LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers and rules.
 
+## 2.5.4 — unreleased
+
+Other monitoring programs can no longer leave LoopMedic looking at an old reading. The trip rules are unchanged.
+
+- **Notices when another program blocks the sensors.** Monitoring programs (HWiNFO, AIDA64, FanControl...) take
+  turns on the sensor chips. If one hung during its turn, the pump speed on screen simply stopped changing, and
+  LoopMedic only mentioned it after 30 minutes. A reading that has been blocked for 10 seconds now counts as
+  unknown, and about 30 seconds later LoopMedic warns you and says why. A pump that had already stopped, or a CPU
+  that was already too hot, still powers the PC off.
+- **No more reading a chip that can cause stutter.** Some ASUS boards have a second sensor chip, the embedded
+  controller, and reading it every 2 seconds can make the whole PC stutter. LoopMedic now reads it only when your
+  pump or CPU sensor is on it. Extra fans on that chip no longer show in the panel.
+
 ## 2.5.3 — 2026-12-14
 
 Security fixes, found in a review of our own code. No known abuse. Protection itself is unchanged.

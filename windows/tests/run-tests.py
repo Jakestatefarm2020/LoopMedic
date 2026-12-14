@@ -61,7 +61,7 @@ class Rig:
                "clockOffsetSeconds": s["clockOffsetSeconds"], "privilegeFail": s["privilegeFail"]}
         if s.get("oneShot"):
             doc["oneShot"], doc["oneShotNonce"] = s["oneShot"], s["oneShotNonce"]
-        for k in ("bootId", "shutdownEvents", "updateThrows"):   # power-off log tests: this "boot" + shutdown events; failing reads
+        for k in ("bootId", "shutdownEvents", "updateThrows", "boardLock", "cpuLock"):   # power-off log tests: this "boot" + shutdown events; failing reads
             if k in s:
                 doc[k] = s[k]
         self.write_json("fake-sensors.json", doc)
@@ -372,6 +372,166 @@ def t_stuck_cpu_temp_warns():
     r.wait(); stop.set(); log = r.log(); p = []
     expect(st.get("state") == "DEGRADED" and any("may be stuck" in d for d in st.get("degraded", [])), f"stuck temperature warning ({st.get('state')})", p)
     expect("DRY RUN - trip" not in log, "never a power-off", p)
+    return p
+
+
+class OtherProgram:
+    """Another monitoring program holding a stand-in sensor lock (a Windows mutex belongs to the thread that took it)."""
+
+    def __init__(self):
+        import ctypes
+        self.k = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.k.CreateMutexW.restype = ctypes.c_void_p
+        self.k.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+        for f in (self.k.WaitForSingleObject, self.k.ReleaseMutex):
+            f.argtypes = [ctypes.c_void_p] + ([ctypes.c_uint32] if f is self.k.WaitForSingleObject else [])
+        self.name = "Local\\LoopMedicTest-" + os.urandom(8).hex()
+        self.h = self.k.CreateMutexW(None, False, self.name)
+
+    def hold(self, die=False):
+        """Take the lock until let_go(). die=True: the thread ends without releasing it (the program crashed)."""
+        self.go, have = threading.Event(), threading.Event()
+
+        def run():
+            self.k.WaitForSingleObject(self.h, 5000)
+            have.set()
+            if not die:
+                self.go.wait()
+                self.k.ReleaseMutex(self.h)
+        self.t = threading.Thread(target=run, daemon=True)
+        self.t.start()
+        have.wait()
+        if die:
+            self.t.join()
+
+    def let_go(self):
+        self.go.set()
+        self.t.join()
+
+
+def t_lock_blocked_pump_is_noticed():
+    # another program hangs while holding the motherboard sensor lock, and then the pump stops: the old "2400 rpm"
+    # must not be believed for long, and the trip must come as soon as the sensor can be read again
+    o = OtherProgram()
+    r = Rig("lock_pump", temp=70)
+    r.push(boardLock=o.name)
+    r.start(duration=76)
+    time.sleep(7); o.hold(); r.push(pump=0)
+    time.sleep(5); s1 = r.status()
+    time.sleep(43); s2 = r.status()
+    o.let_go()
+    time.sleep(16); s3 = r.status()
+    r.wait(); log = r.log(); p = []
+    expect(s1.get("state") == "ARMED", f"5 s of a busy lock is nothing yet ({s1.get('state')})", p)
+    expect(s2.get("state") == "DEGRADED" and any("Pump sensor blocked" in d for d in s2.get("degraded", [])), f"blocked warning within 48 s ({s2.get('state')}, {s2.get('degraded')})", p)
+    expect(s3.get("state") == "TRIPPED" and s3.get("tripKind") == "pump", f"lock free: stopped pump trips ({s3.get('state')})", p)
+    expect("Stalled" not in log, "the checks kept coming while the lock was held", p)
+    return p
+
+
+def t_lock_blocked_then_free_goes_quiet():
+    o = OtherProgram()
+    r = Rig("lock_recovers", temp=50)
+    r.push(boardLock=o.name)
+    r.start(duration=62)
+    time.sleep(6); o.hold()
+    time.sleep(46); s1 = r.status(); o.let_go()
+    time.sleep(6); s2 = r.status()
+    r.wait(); log = r.log(); p = []
+    expect(s1.get("state") == "DEGRADED", f"blocked: {s1.get('state')}", p)
+    expect(s2.get("state") == "ARMED" and "Protection back to normal" in log, f"free again: {s2.get('state')}", p)
+    expect("DRY RUN - trip" not in log and "stopped:" not in log, "a blocked sensor alone never trips", p)
+    expect(log.count("DEGRADED:") == 1, f"one warning, not a stream ({log.count('DEGRADED:')})", p)
+    return p
+
+
+def t_lock_busy_in_bursts_is_harmless():
+    # a monitor that takes the lock for 3 s at a time, over and over: nothing to report, no trip
+    o = OtherProgram()
+    r = Rig("lock_bursts", temp=50)
+    r.push(boardLock=o.name, cpuLock=o.name)
+    r.start(duration=50)
+    time.sleep(5)
+    for _ in range(9):
+        o.hold(); time.sleep(3); o.let_go(); time.sleep(1.5)
+    s = r.status()
+    r.wait(); log = r.log(); p = []
+    expect(s.get("state") == "ARMED", f"stays ARMED ({s.get('state')})", p)
+    expect("DEGRADED" not in log and "Stalled" not in log and "trip" not in log.split("started (", 1)[-1].split("\n", 1)[-1], "nothing logged", p)
+    return p
+
+
+def t_lock_cannot_hold_off_a_pump_trip():
+    # the pump stopped BEFORE the lock got stuck: the power-off still comes, on time
+    o = OtherProgram()
+    r = Rig("lock_pump_trip", temp=70)
+    r.push(boardLock=o.name)
+    r.start(duration=34)
+    time.sleep(7); r.push(pump=0)
+    time.sleep(4); o.hold()
+    time.sleep(13); s = r.status()
+    o.let_go(); r.wait(); p = []
+    expect(s.get("state") == "TRIPPED" and s.get("tripKind") == "pump", f"pump trip with the lock stuck: {s.get('state')}/{s.get('tripKind')}", p)
+    return p
+
+
+def t_lock_cannot_hold_off_a_cpu_trip():
+    o = OtherProgram()
+    r = Rig("lock_cpu_trip", temp=50)
+    r.push(cpuLock=o.name)
+    r.start(duration=50)
+    time.sleep(7); r.push(temp=92)
+    time.sleep(5); o.hold()
+    time.sleep(32); s = r.status()
+    o.let_go(); r.wait(); p = []
+    expect(s.get("state") == "TRIPPED" and s.get("tripKind") == "cpu", f"CPU trip with the lock stuck: {s.get('state')}/{s.get('tripKind')}", p)
+    return p
+
+
+def t_lock_blocked_cpu_is_noticed():
+    o = OtherProgram()
+    r = Rig("lock_cpu", temp=50)
+    r.push(cpuLock=o.name)
+    r.start(duration=58)
+    time.sleep(6); o.hold(); r.push(temp=95)
+    time.sleep(46); s = r.status()
+    o.let_go(); r.wait(); p = []
+    expect(any("CPU temperature blocked" in d for d in s.get("degraded", [])), f"blocked CPU sensor warning ({s.get('state')}, {s.get('degraded')})", p)
+    return p
+
+
+def t_lock_left_by_a_crashed_program():
+    # the other program dies while holding the lock: Windows hands it over, nothing is blocked
+    o = OtherProgram()
+    r = Rig("lock_abandoned", temp=50)
+    r.push(boardLock=o.name)
+    r.start(duration=26)
+    time.sleep(6); o.hold(die=True); r.push(pump=0)
+    time.sleep(6); s = r.status()
+    r.wait(); p = []
+    expect(s.get("state") == "WATCHING", f"stopped pump is seen straight away ({s.get('state')})", p)
+    return p
+
+
+def t_lock_real_sensor_class():
+    # the real sensor class + the shipped library, made-up chips and a stand-in lock (sensor-lock-check.cs)
+    d = os.path.join(BASE, "lock_class")
+    os.makedirs(d)
+    lhm = os.path.join(REPO, "bin", "lhm")
+    for f in os.listdir(lhm):
+        shutil.copy(os.path.join(lhm, f), d)
+    fw = os.path.join(os.environ["SystemRoot"], "Microsoft.NET", "Framework64", "v4.0.30319")
+    exe = os.path.join(d, "sensor-lock-check.exe")
+    c = subprocess.run([os.path.join(fw, "csc.exe"), "/nologo", "/main:SensorLockCheck", "/out:" + exe] +
+                       ["/r:" + x for x in ("System.dll", "System.Core.dll", "System.Web.Extensions.dll", "System.Security.dll", "System.IO.Compression.dll",
+                                            "System.IO.Compression.FileSystem.dll", os.path.join(fw, "netstandard.dll"), os.path.join(d, "LibreHardwareMonitorLib.dll"), os.path.join(d, "HidSharp.dll"))] +
+                       [VERSION_SRC, os.path.join(HERE, "sensor-lock-check.cs")], capture_output=True, text=True, timeout=120)
+    if c.returncode != 0:
+        return ["didn't compile: " + c.stdout.strip()[-400:]]
+    shutil.copy(EXE + ".config", exe + ".config")
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    p = [x for x in r.stdout.splitlines() if x.startswith("FAIL")]
+    expect(r.returncode == 0 and r.stdout.count("PASS") == 11, f"all 11 checks ran: rc {r.returncode}, {(r.stdout + r.stderr).strip()[-600:]}", p)
     return p
 
 

@@ -2,6 +2,10 @@
 
 LoopMedic for Linux. The Windows version (../windows) keeps the same version numbers and rules.
 
+## 2.5.4 — unreleased
+
+Same version as Windows 2.5.4. Nothing changes on Linux: there the system's own drivers read the sensor chips.
+
 ## 2.5.3 — 2026-12-14
 
 Same version as Windows 2.5.3, which fixes two Windows-only security problems. Nothing changes on Linux.

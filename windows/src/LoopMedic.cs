@@ -35,7 +35,7 @@ using System.Web.Script.Serialization;
 [assembly: AssemblyDescription("LoopMedic watchdog - powers the PC off if the AIO pump stops or the CPU overheats")]
 [assembly: AssemblyCompany("Jake")]
 [assembly: AssemblyCopyright("(c) 2026 Jake")]
-[assembly: AssemblyVersion("2.5.3.0")]
+[assembly: AssemblyVersion("2.5.4.0")]
 
 namespace LoopMedic
 {
@@ -120,7 +120,7 @@ namespace LoopMedic
 
     static class Program
     {
-        public const string Version = "2.5.3";
+        public const string Version = "2.5.4";
         public static Options Opt;
 
         static int Main(string[] args)
@@ -474,6 +474,47 @@ namespace LoopMedic
     {
         public string Id, Name, Type, HardwareType, HardwareName;
         public Func<double?> Read;
+        public SharedLock Lock;   // the lock this reading depends on (null = none)
+        // Another program has kept that lock so long that this reading is old news.
+        public bool Blocked { get { return Lock != null && Lock.BusyFor >= SharedLock.BlockedAfterSeconds; } }
+    }
+
+    // Monitoring programs take turns on the sensor chips with locks (mutexes) whose names they all know. The sensor
+    // library waits only 10 ms for one, and if it's busy it skips the read WITHOUT an error and keeps the old value:
+    // a hung program holding the lock would leave "2400 rpm" on screen with the pump stopped. So LoopMedic takes the
+    // lock itself first, waits longer, and knows when it didn't get it. The library then takes the same lock again
+    // (Windows lets the thread that has it do that), so nothing about the read itself changes.
+    //   - The read is ALWAYS made, lock or not: this can only notice more than before, never read less.
+    //   - The wait is short next to the 2 s poll, and the lock is held only for the read.
+    class SharedLock
+    {
+        public const int WaitMs = 200;
+        public const double BlockedAfterSeconds = 10;
+        readonly Mutex mutex;
+        double? missedSince;
+        SharedLock(Mutex m) { mutex = m; }
+
+        // null when it doesn't exist or can't be opened: then the reads work exactly as they do without it.
+        public static SharedLock Open(string name)
+        {
+            try { return new SharedLock(Mutex.OpenExisting(name)); } catch { return null; }
+        }
+
+        // Seconds since the lock was first missed, 0 while we keep getting it.
+        public double BusyFor { get { return missedSince.HasValue ? Clock.Mono - missedSince.Value : 0; } }
+
+        public bool Enter()
+        {
+            bool got;
+            try { got = mutex.WaitOne(WaitMs); }
+            catch (AbandonedMutexException) { got = true; }   // its owner died holding it: it's ours now
+            catch { got = false; }
+            if (got) missedSince = null;
+            else if (!missedSince.HasValue) missedSince = Clock.Mono;
+            return got;
+        }
+        public void Exit() { try { mutex.ReleaseMutex(); } catch { } }
+        public void Close() { try { mutex.Dispose(); } catch { } }
     }
     interface ISensorSource
     {
@@ -491,13 +532,32 @@ namespace LoopMedic
         readonly string path;
         readonly Dictionary<string, double?> values = new Dictionary<string, double?>();
         readonly List<SensorInfo> sensors = new List<SensorInfo>();
-        public FakeSensors(string path) { this.path = path; Active = true; Load(true); }
+        // "boardLock" / "cpuLock": names of stand-in locks the test holds. Like the real library, a read that doesn't
+        // get its lock keeps the old value and says nothing.
+        SharedLock boardLock, cpuLock;
+        public FakeSensors(string path)
+        {
+            this.path = path; Active = true;
+            var d = Json.ReadFile(path, 1024 * 1024);
+            string b = d != null ? Json.Str(d, "boardLock") : null, c = d != null ? Json.Str(d, "cpuLock") : null;
+            if (b != null) boardLock = SharedLock.Open(b);
+            if (c != null) cpuLock = SharedLock.Open(c);
+            Load(true);
+        }
         public List<SensorInfo> Sensors { get { return sensors; } }
         public void Close() { }
         public void Update()
         {
-            Load(false);
+            boardHeld = boardLock == null || boardLock.Enter();
+            cpuHeld = cpuLock == null || cpuLock.Enter();
+            try { Load(false); }
+            finally
+            {
+                if (boardLock != null && boardHeld) boardLock.Exit();
+                if (cpuLock != null && cpuHeld) cpuLock.Exit();
+            }
         }
+        bool boardHeld = true, cpuHeld = true;
         void Load(bool first)
         {
             var d = Json.ReadFile(path, 1024 * 1024);
@@ -519,6 +579,8 @@ namespace LoopMedic
                     string id = Json.Str(s, "id");
                     if (id == null) continue;
                     seen.Add(id);
+                    bool isCpu = Json.Str(s, "hw") == "Cpu", needsLock = !isCpu || Json.Str(s, "type") == "Temperature";
+                    if (!first && needsLock && !(isCpu ? cpuHeld : boardHeld)) continue;   // skipped read: the old value stays
                     values[id] = Json.Num(s, "value");
                     if (first)
                     {
@@ -528,6 +590,7 @@ namespace LoopMedic
                         {
                             Id = id, Name = Json.Str(s, "name") ?? id, Type = Json.Str(s, "type") ?? "Fan",
                             HardwareType = hw, HardwareName = hw == "Cpu" ? cpu : "Fake board",
+                            Lock = !needsLock ? null : isCpu ? cpuLock : boardLock,
                             Read = delegate { double? v; return values.TryGetValue(sid, out v) ? v : null; }
                         });
                     }
@@ -561,6 +624,9 @@ namespace LoopMedic
             computer.IsMotherboardEnabled = true;
             computer.IsControllerEnabled = false;   // never touch USB cooler links (their app owns them)
             computer.Open();
+            boardLock = SharedLock.Open("Global\\Access_ISABUS.HTP.Method");   // the motherboard's sensor chip
+            cpuLock = SharedLock.Open("Global\\Access_PCI");                   // AMD CPU temperature
+            ecLock = SharedLock.Open("Global\\Access_EC");                     // embedded controller (some ASUS boards)
             Update();
             foreach (var hw in computer.Hardware)
             {
@@ -568,6 +634,38 @@ namespace LoopMedic
                 foreach (var sub in hw.SubHardware) Add(sub);
             }
         }
+        readonly SharedLock boardLock, cpuLock, ecLock;
+        // The lock the library uses for this device (null = it doesn't use one: Intel CPUs, the board itself).
+        SharedLock LockFor(LibreHardwareMonitor.Hardware.IHardware hw)
+        {
+            switch (hw.HardwareType)
+            {
+                case LibreHardwareMonitor.Hardware.HardwareType.SuperIO: return boardLock;
+                case LibreHardwareMonitor.Hardware.HardwareType.EmbeddedController: return ecLock;
+                case LibreHardwareMonitor.Hardware.HardwareType.Cpu:
+                    return hw.Identifier.ToString().StartsWith("/amdcpu", StringComparison.OrdinalIgnoreCase) ? cpuLock : null;
+            }
+            return null;
+        }
+
+        // Some ASUS boards have a second sensor chip, the embedded controller, which Windows also depends on. Reading
+        // it every 2 s can make the whole PC stutter (games and sound too). So once the pump and CPU sensors are
+        // known it isn't read again - unless one of them is on it: protection comes first.
+        readonly HashSet<LibreHardwareMonitor.Hardware.IHardware> skipped = new HashSet<LibreHardwareMonitor.Hardware.IHardware>();
+        public void SkipUnusedController(params SensorInfo[] needed)
+        {
+            foreach (var hw in computer.Hardware)
+                foreach (var sub in hw.SubHardware)
+                {
+                    if (sub.HardwareType != LibreHardwareMonitor.Hardware.HardwareType.EmbeddedController) continue;
+                    var ids = new HashSet<string>(sub.Sensors.Select(s => s.Identifier.ToString()));
+                    if (needed.Any(n => n != null && ids.Contains(n.Id))) continue;
+                    skipped.Add(sub);
+                    sensors.RemoveAll(s => ids.Contains(s.Id));
+                    Log.Write("Not reading the board's embedded controller (nothing on it is needed, and reading it can make some PCs stutter).");
+                }
+        }
+
         void Add(LibreHardwareMonitor.Hardware.IHardware hw)
         {
             foreach (var s in hw.Sensors)
@@ -577,6 +675,8 @@ namespace LoopMedic
                 {
                     Id = s.Identifier.ToString(), Name = s.Name, Type = s.SensorType.ToString(),
                     HardwareType = s.Hardware.HardwareType.ToString(), HardwareName = s.Hardware.Name,
+                    // the CPU's load doesn't need the lock, only what is read from its sensors
+                    Lock = s.SensorType == LibreHardwareMonitor.Hardware.SensorType.Load ? null : LockFor(s.Hardware),
                     Read = delegate
                     {
                         if (failed.Contains(sensor.Hardware)) return null;   // its update failed: unknown, not the old value
@@ -604,13 +704,17 @@ namespace LoopMedic
         }
         void One(LibreHardwareMonitor.Hardware.IHardware hw)
         {
-            try { hw.Update(); }
+            if (skipped.Contains(hw)) return;
+            SharedLock l = LockFor(hw);
+            bool held = l != null && l.Enter();
+            try { hw.Update(); }   // with or without the lock, as before
             catch (Exception e)
             {
                 failed.Add(hw);
                 foreach (var sub in hw.SubHardware) failed.Add(sub);
                 if (Problem == null) Problem = hw.Name + ": " + e.Message;
             }
+            finally { if (held) l.Exit(); }
         }
         public void Close() { try { computer.Close(); } catch { } }
     }
@@ -2113,6 +2217,8 @@ namespace LoopMedic
             SensorInfo cpuTemp = tempId.Length > 0 ? src.Sensors.FirstOrDefault(s => s.Id == tempId) : null;
             if (cpuTemp == null) cpuTemp = src.Sensors.FirstOrDefault(s => s.Type == "Temperature" && s.HardwareType == "Cpu" && Regex.IsMatch(s.Name, "Tctl|Tdie"));
             if (cpuTemp == null) cpuTemp = src.Sensors.FirstOrDefault(s => s.Type == "Temperature" && s.HardwareType == "Cpu" && s.Name.Contains("Package"));
+            var realSensors = src as LhmSensors;
+            if (realSensors != null) realSensors.SkipUnusedController(pump, cpuTemp);
             string cpuNow = cpuTemp != null ? cpuTemp.HardwareName : "";
             if (cpuTemp == null)
             {
@@ -2460,6 +2566,14 @@ namespace LoopMedic
                 double? raw = pump != null && !readFailed ? pump.Read() : null;
                 if (simulating) raw = elapsed < o.SimulateHealthy ? 2400 : o.SimulatePump;
                 double? temp = cpuTemp != null && !readFailed ? cpuTemp.Read() : null;
+                // Another program is holding the lock on the sensors, so these are old values. A healthy old value
+                // proves nothing: it counts as unknown. A bad one (pump stopped, CPU hot) still stands, so a blocked
+                // lock can never hold off a power-off that was already on its way.
+                bool pumpBlocked = !simulating && pump != null && pump.Blocked && raw.HasValue && raw.Value > pumpStoppedRpm;
+                bool tempBlocked = cpuTemp != null && cpuTemp.Blocked && temp.HasValue
+                                   && temp.Value < (pump == null || pumpEverOk ? cpuMaxTempC - 1 : Math.Min(cpuMaxTempC - 1, neverSpunC));
+                if (pumpBlocked) raw = null;
+                if (tempBlocked) temp = null;
                 double? rpm;
                 if (!raw.HasValue) { rpm = null; pending = null; }
                 else if (!accepted.HasValue) { rpm = raw; }
@@ -2599,8 +2713,12 @@ namespace LoopMedic
                 // ---- health: things that make the protection weaker ----
                 var degraded = new List<string>(startupProblems);
                 if (selfTestProblem != null) degraded.Add(selfTestProblem);
-                if (pumpNullSince.HasValue && now - pumpNullSince.Value >= 30) degraded.Add(Pw + " sensor not responding - " + pw + " NOT watched right now.");
-                if (tempNullSince.HasValue && now - tempNullSince.Value >= 30) degraded.Add("CPU temperature not responding.");
+                if (pumpNullSince.HasValue && now - pumpNullSince.Value >= 30)
+                    degraded.Add(pumpBlocked ? Pw + " sensor blocked: another program isn't letting go of the motherboard sensors - " + pw + " NOT watched right now. " + BlockedHelp
+                                             : Pw + " sensor not responding - " + pw + " NOT watched right now.");
+                if (tempNullSince.HasValue && now - tempNullSince.Value >= 30)
+                    degraded.Add(tempBlocked ? "CPU temperature blocked: another program isn't letting go of the CPU sensor. " + BlockedHelp
+                                             : "CPU temperature not responding.");
                 bool inGrace = elapsed < graceSeconds || now < wakeGraceUntil;
                 bool pumpNeverSpun = (pump != null || simulating) && !pumpEverOk && !inGrace && rpm.HasValue;
                 string neverSpunLine = Pw + " has read " + F(rpm) + " rpm since boot - cable moved? " + Pw + " trip held until it spins; the CPU trip and a hot-at-idle check still work.";
@@ -2988,6 +3106,7 @@ namespace LoopMedic
         }
 
         static LhmSensors OpenLhm() { return new LhmSensors(); }
+        const string BlockedHelp = "Close other monitoring or fan-control apps (HWiNFO, AIDA64, FanControl...), or restart the PC.";
 
         static string CurrentBootId() { return BootIdFor(opt); }
         public static string BootIdFor(Options o)
