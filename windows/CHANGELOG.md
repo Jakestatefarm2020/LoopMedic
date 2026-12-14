@@ -17,6 +17,12 @@ Other monitoring programs can no longer leave LoopMedic looking at an old readin
   once or twice and you choose: move the plug to another header, hide the fan, or leave it alone. Nothing changes
   until you answer, and a pump on that chip is always checked. New installs are asked during setup; to change your
   answer later, run Install.bat again. Tested with a made-up ASUS board only - reports from real ones are welcome.
+- **Unexpected power-offs: says whether Windows recorded a hardware error.** Until now the verdict stopped at "heat"
+  or "probably not heat". It now also checks Windows' hardware error records and says if the processor, the memory
+  or a PCI Express device (such as the graphics card) reported one - or that nothing was recorded, which doesn't
+  rule out a power cut or a failing power supply.
+- **New: Save sensor report** (right-click the shield). Puts a text file on your desktop with your board, CPU and
+  every sensor reading, for troubleshooting or a bug report. No user name, PC name or serial numbers.
 
 ## 2.5.3 — 2026-12-14
 

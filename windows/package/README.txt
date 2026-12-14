@@ -194,6 +194,8 @@ under the ^ arrow - drag it onto the taskbar to keep it visible).
                    (orange, 10-20 sec old), Offline (20+ sec)
   Right-click  the same actions, plus:
                  - Last power-off log, Last checkup
+                 - Save sensor report: a text file on your desktop with
+                   every sensor reading (no user or PC name in it)
                  - Show graphics card (off by default on laptops)
                  - Themes: Carbon (default, monochrome silver), Stealth
                    (emerald and violet), Atomic (navy and hazard gold),
@@ -281,8 +283,11 @@ If the PC went off WITHOUT a normal shutdown, the next start says so once
 - "This PC powered off unexpectedly" - using Windows' own records for that
 boot (a blue screen, the power button held down, or a sudden power cut /
 reset), with a verdict from LoopMedic's readings: heat or the cooler
-likely, probably not heat, not clear, or not enough data. A normal
-shutdown, restart or Fast Startup never shows this.
+likely, probably not heat, not clear, or not enough data. It also says
+whether Windows recorded a hardware error (processor, memory, or a PCI
+Express device such as the graphics card). "Nothing recorded" doesn't rule
+out a power cut or a failing power supply. A normal shutdown, restart or
+Fast Startup never shows this.
 
 MONTHLY CHECKUP. Right after the monthly self-test: six lines on the last
 month (protected the whole time?, power-offs, warnings, self-test, hottest

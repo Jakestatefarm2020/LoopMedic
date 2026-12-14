@@ -45,7 +45,8 @@ namespace LoopMedicTray
             {
                 if (args[i] == "--dir") dir = args[i + 1];
                 if (args[i] == "--theme") Theme.Apply(args[i + 1]);   // screenshots: a theme for this run only (not saved)
-                if (args[i] == "--show") show = args[i + 1];          // screenshots: also open "log" (power-off log), "checkup" or "board-fans"
+                if (args[i] == "--show") show = args[i + 1];          // screenshots: also open "log" (power-off log), "checkup", "board-fans" or "report"
+                if (args[i] == "--report-dir") TrayContext.ReportFolder = args[i + 1];   // tests
                 if (args[i] == "--fake-gpu") GpuReader.FakeFile = args[i + 1];   // screenshots: made-up graphics card (no real hardware shown)
             }
             // one tray per data folder (a test tray with --dir can run next to the real one)
@@ -86,6 +87,7 @@ namespace LoopMedicTray
         public double? PumpRpm, CpuTemp, PumpMinRpm, PumpStoppedRpm, CpuMaxTemp, DayMaxTemp, DayMinPump, PauseCpuLimit;
         public DateTime? LastPowerOffAt, SelfTestAt;
         public string LastPowerOffReason;
+        public string ShutdownHardware;                                 // "Windows recorded a serious hardware error...", or null
         public string ShutdownKind, ShutdownAt, ShutdownText;            // power-off log: how the last boot ended (a day)
         public string CheckupTitle; public bool CheckupGood; public DateTime? CheckupAt;   // the latest monthly checkup
         public List<string> CheckupLines = new List<string>();
@@ -157,7 +159,7 @@ namespace LoopMedicTray
                 if (d.TryGetValue("lastShutdown", out sub) && sub is Dictionary<string, object>)
                 {
                     var ls = (Dictionary<string, object>)sub;
-                    st.ShutdownKind = Str(ls, "kind"); st.ShutdownAt = Str(ls, "at"); st.ShutdownText = Str(ls, "verdictText");
+                    st.ShutdownKind = Str(ls, "kind"); st.ShutdownAt = Str(ls, "at"); st.ShutdownText = Str(ls, "verdictText"); st.ShutdownHardware = Str(ls, "hardwareShort");
                 }
                 if (d.TryGetValue("checkup", out sub) && sub is Dictionary<string, object>)
                 {
@@ -494,6 +496,7 @@ namespace LoopMedicTray
             menu.Items.Add(miFlight);
             miCheckup = new ToolStripMenuItem("Last checkup", null, delegate { ShowCheckup(); });
             menu.Items.Add(miCheckup);
+            menu.Items.Add("Save sensor report", null, delegate { SaveSensorReport(); });
             miThemes = new ToolStripMenuItem("Themes");
             foreach (string n in Theme.Names)
             {
@@ -602,6 +605,51 @@ namespace LoopMedicTray
             var form = new FlightLogForm(f, OpenLog);
             form.Show(); form.Activate();
         }
+        // Every sensor reading as a text file on the desktop. The watchdog makes it (the tray can't read the sensors).
+        System.Windows.Forms.Timer reportTimer;
+        public void SaveSensorReport()
+        {
+            if (reportTimer != null) return;   // one is on its way
+            if (Current.State == "OFFLINE") { Balloon("LoopMedic isn't running, so there are no readings to save."); return; }
+            DateTime asked = DateTime.Now;
+            if (!WriteControl("sensor-report.json", "at", asked, true)) return;
+            reportTimer = new System.Windows.Forms.Timer { Interval = 500 };
+            reportTimer.Tick += delegate
+            {
+                string text = ReportFor(Path.Combine(dir, "sensor-report.json"), asked);
+                if (text == null && (DateTime.Now - asked).TotalSeconds < 20) return;
+                reportTimer.Stop(); reportTimer.Dispose(); reportTimer = null;
+                if (text == null) { Balloon("LoopMedic didn't answer, so no report was saved. Try again in a minute."); return; }
+                string file = null;
+                try
+                {
+                    file = Path.Combine(ReportFolder ?? Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                                        "LoopMedic sensor report " + asked.ToString("yyyy-MM-dd HH.mm.ss", CultureInfo.InvariantCulture) + ".txt");
+                    File.WriteAllText(file, text, new System.Text.UTF8Encoding(true));
+                }
+                catch (Exception e) { Balloon("Couldn't save the sensor report: " + e.Message); return; }
+                Notice("Sensor report saved", "It's on your desktop: " + Path.GetFileName(file) + ". Click to open it.", false, ToolTipIcon.Info,
+                       delegate { try { Process.Start("notepad.exe", "\"" + file + "\""); } catch { } });
+            };
+            reportTimer.Start();
+        }
+        public static string ReportFolder;   // tests: somewhere else than the desktop
+        // The watchdog's answer to the request made at that moment, or null if it isn't there yet.
+        static string ReportFor(string path, DateTime asked)
+        {
+            try
+            {
+                if (!File.Exists(path)) return null;
+                string json;
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var sr = new StreamReader(fs)) json = sr.ReadToEnd();
+                var d = new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>;
+                DateTime at;
+                if (d == null || !DateTime.TryParse(Convert.ToString(d["at"]), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out at)) return null;
+                return Math.Abs((at.ToUniversalTime() - asked.ToUniversalTime()).TotalMilliseconds) < 5 ? Convert.ToString(d["text"]) : null;
+            }
+            catch { return null; }
+        }
         public void ShowCheckup()
         {
             if (Current.CheckupLines.Count == 0) return;
@@ -632,7 +680,7 @@ namespace LoopMedicTray
         {
             if (Current.ShutdownKind != "unexpected" || Current.ShutdownAt == null || !FirstTime("seen-shutdown.txt", Current.ShutdownAt)) return;
             powerOffNoticeAt = DateTime.Now;
-            string t = Current.ShutdownText ?? "";
+            string t = ((Current.ShutdownHardware ?? "") + " " + (Current.ShutdownText ?? "")).Trim();
             if (t.Length > 220) t = t.Substring(0, 217) + "...";
             Notice("This PC powered off unexpectedly", t + " Details: LoopMedic panel > View log.", false, ToolTipIcon.Warning);
         }
@@ -991,7 +1039,7 @@ namespace LoopMedicTray
         public void ShowSoon(string what)
         {
             var once = new System.Windows.Forms.Timer { Interval = 6000 };
-            once.Tick += delegate { once.Stop(); once.Dispose(); if (what == "log") ShowFlightLog(); else if (what == "checkup") ShowCheckup(); else if (what == "board-fans") ShowBoardFans(); };
+            once.Tick += delegate { once.Stop(); once.Dispose(); if (what == "log") ShowFlightLog(); else if (what == "checkup") ShowCheckup(); else if (what == "board-fans") ShowBoardFans(); else if (what == "report") SaveSensorReport(); };
             once.Start();
         }
         public void OpenPanelSoon()
@@ -1691,6 +1739,7 @@ namespace LoopMedicTray
                 {
                     if (f.Sh("kindLine") != null) y += Wrapped(g, f.Sh("kindLine"), fSmall, bText, pad, y, w) + 4 * S;
                     y += Wrapped(g, f.Sh("verdictText") ?? "", fSmall, bText, pad, y, w) + 4 * S;
+                    if (f.Sh("hardwareText") != null) y += Wrapped(g, f.Sh("hardwareText"), fSmall, bText, pad, y, w) + 4 * S;
                 }
                 y += 6 * S;
 

@@ -73,6 +73,7 @@ says once that it needs a sign-out.
 | `checkup-period.json`, `checkups.json` | worker | monthly checkup: running totals for this period, and the saved reports |
 | `not-protecting-mail.json`, `last-error.json` | worker | "NOT PROTECTING" email sent this boot; the last start-up error (logged once an hour) |
 | `mail.json` | installer (template), you, worker (encrypts the password) | email alert settings; SYSTEM + Administrators only |
+| `sensor-report.json` | worker, when the tray asks | the last sensor report; the tray copies its text to the user's desktop |
 | `board-fans.json` | installer (setup's answer), worker (the tray's answer) | ASUS second sensor chip: move / hide / keep, and when |
 | `control\` (Users: create files, change/delete those files; not the folder itself) | tray only - the worker never writes here | `pause.json` (until), `test.json` (requested), `cancel.json` (at + tripId), `poweroff.json` (at + tripId), `tray.json` (at + version), `health-reset.json` (at), `mail-test.json` (at) |
 
@@ -223,7 +224,7 @@ fresh, so it can never stop the watchdog.
   saves `flight.json` (temp file, flush, replace) every 60 s, every 10 s while something is wrong, and at once
   on a trip. A normal stop marks it `cleanStop`. On a new boot the old file becomes `flight-previous.json`,
   and the shutdown is judged: clean, LoopMedic's own power-off, or unexpected. For an unexpected one the
-  event log (41 / 6008 / 1001) and the last readings decide whether heat was likely. The tray shows it.
+  event log (41 / 6008 / 1001, and the hardware errors from WHEA-Logger) and the last readings decide whether heat was likely. The tray shows it.
 - **Monthly checkup:** running totals in `checkup-period.json` (time protected, paused, not watching, not
   running, warnings, hottest CPU, power-offs). About once a month, right after the self-test, they become a
   report in `checkups.json`, titled by the month it covers, shown in the tray and, if `MonthlyCheckup` is on

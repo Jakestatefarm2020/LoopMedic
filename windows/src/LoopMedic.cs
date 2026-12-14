@@ -676,7 +676,7 @@ namespace LoopMedic
                         if (failed.Contains(sensor.Hardware)) return null;   // its update failed: unknown, not the old value
                         float? v = sensor.Value;
                         if (!v.HasValue || float.IsNaN(v.Value)) return null;
-                        return Math.Round((double)v.Value, 1);
+                        return Math.Round((double)v.Value, sensor.SensorType == LibreHardwareMonitor.Hardware.SensorType.Voltage ? 3 : 1);
                     }
                 });
             }
@@ -1652,6 +1652,60 @@ namespace LoopMedic
             return "Windows recorded that it didn't shut down properly.";
         }
 
+        // Windows' hardware error records (WHEA) since a moment, newest first. A serious one usually stops the PC, so
+        // Windows logs it at the NEXT start, some seconds after event 41.
+        public static List<Dictionary<string, object>> ReadHardwareErrors(DateTime from)
+        {
+            var list = new List<Dictionary<string, object>>();
+            long ms = (long)Math.Max(0, (DateTime.UtcNow - from.ToUniversalTime()).TotalMilliseconds);
+            string q = "*[System[Provider[@Name='Microsoft-Windows-WHEA-Logger'] and TimeCreated[timediff(@SystemTime) <= " + ms.ToString(CultureInfo.InvariantCulture) + "]]]";
+            using (var reader = new System.Diagnostics.Eventing.Reader.EventLogReader(
+                       new System.Diagnostics.Eventing.Reader.EventLogQuery("System", System.Diagnostics.Eventing.Reader.PathType.LogName, q) { ReverseDirection = true }))
+                for (int n = 0; n < 1000; n++)   // some boards log harmless ones by the thousand
+                {
+                    var e = reader.ReadEvent();
+                    if (e == null) break;
+                    using (e) if (e.TimeCreated.HasValue) list.Add(new Dictionary<string, object> { { "id", e.Id }, { "at", Json.Iso(e.TimeCreated.Value) } });
+                }
+            return list;
+        }
+        // The event numbers, from Windows' own list of what this logger writes.
+        static readonly int[] FatalIds = { 1, 16, 18, 20, 22, 24, 26, 29, 40, 42, 44, 46, 48 }, CorrectedIds = { 2, 17, 19, 21, 23, 25, 27, 28, 41, 43, 45, 47, 49 };
+        static string Where(int id)
+        {
+            if (id >= 18 && id <= 21 || id == 28 || id == 29) return ", reported by the processor";
+            if (id == 22 || id == 23 || id >= 46 && id <= 49) return " in the memory (RAM)";
+            if (id == 16 || id == 17 || id >= 24 && id <= 27 || id >= 42 && id <= 45) return " on a PCI Express device (such as the graphics card or an SSD)";
+            return "";
+        }
+        // What those records say about an unexpected stop: code, text, and one short line for the notification (or null).
+        // hw null = they couldn't be read. stopped = the last saved reading, boot = when this boot began.
+        public static string[] Hardware(List<Dictionary<string, object>> evs, List<Dictionary<string, object>> hw, DateTime stopped, DateTime boot)
+        {
+            const string Points = " That points to the hardware: often an overclock, undervolt or memory profile (EXPO/XMP) that isn't quite stable, sometimes a failing part.";
+            Func<Dictionary<string, object>, int> id = e => (int)(Json.Num(e, "id") ?? 0);
+            var recent = (hw ?? new List<Dictionary<string, object>>()).Where(e => Json.Date(e, "at").HasValue).ToList();
+            var fatal = recent.Where(e => FatalIds.Contains(id(e)) && Json.Date(e, "at").Value >= stopped.AddMinutes(-5)).ToList();
+            if (fatal.Count > 0)
+            {
+                // the most telling one: a record that names a part beats one that doesn't
+                string line = "Windows recorded a serious hardware error" + Where(id(fatal.OrderBy(e => Where(id(e)).Length == 0 ? 1 : 0).First())) + ".";
+                return new[] { "fatal", line + Points, line };
+            }
+            var k41 = (evs ?? new List<Dictionary<string, object>>()).FirstOrDefault(e => Json.Num(e, "id") == 41);
+            if (k41 != null && Json.Num(k41, "BugcheckCode") == 0x124)
+                return new[] { "fatal", "Windows' stop code (0x124) means a serious hardware error." + Points, "Windows' stop code (0x124) means a serious hardware error." };
+            if (hw == null) return new[] { "unknown", "Windows' hardware error records couldn't be read.", null };
+            var small = recent.Where(e => CorrectedIds.Contains(id(e)) && Json.Date(e, "at").Value >= stopped.AddHours(-1) && Json.Date(e, "at").Value < boot).ToList();
+            if (small.Count > 0)
+            {
+                string w = small.GroupBy(e => Where(id(e))).OrderByDescending(g => g.Count()).First().Key;
+                return new[] { "corrected", "Windows recorded no serious hardware error, but in the hour before it corrected " + (small.Count == 1 ? "a smaller one" : small.Count + " smaller ones") + w +
+                                            ". That can be harmless, or an early sign of unstable hardware.", null };
+            }
+            return new[] { "none", "Windows recorded no hardware errors. That doesn't rule the hardware out: a failing power supply or a power cut usually leaves no record.", null };
+        }
+
         // What the previous boot's recording says about how it ended. null = nothing to show.
         public static Dictionary<string, object> Judge(Dictionary<string, object> prev, Dictionary<string, object> lmOff, List<Dictionary<string, object>> evs)
         {
@@ -2528,6 +2582,21 @@ namespace LoopMedic
                             {
                                 Log.Write("The PC powered off unexpectedly last time (" + Json.Str(js, "kindLine") + " Last reading " + Json.Str(prevFlight, "savedAt") + "). " + Json.Str(js, "verdictText"));
                                 lock (checkup) checkup.UnexpectedShutdown(Json.Str(js, "at"));
+                                // Hardware errors too. Windows can log one a little after LoopMedic starts, so before saying
+                                // "nothing recorded" look once more when the PC has been up for 2 minutes. The verdict
+                                // above is already saved, so a restart in between doesn't lose it.
+                                DateTime stopped = Json.Date(prevFlight, "savedAt") ?? Clock.Now;
+                                double up = fakeEnv != null ? Json.Num(fakeEnv, "bootSeconds") ?? 1e6 : Recorder.BootClock();
+                                DateTime boot = fakeEnv != null ? stopped.AddMinutes(2) : Clock.Now.AddSeconds(-up);
+                                string[] hw = Recorder.Hardware(evs, HardwareErrors(stopped), stopped, boot);
+                                if (hw[0] != "fatal" && up < 120)
+                                {
+                                    Thread.Sleep((int)((120 - up) * 1000));
+                                    hw = Recorder.Hardware(evs, HardwareErrors(stopped), stopped, boot);
+                                }
+                                js["hardware"] = hw[0]; js["hardwareText"] = hw[1]; js["hardwareShort"] = hw[2];
+                                Log.Write("About that power-off: " + hw[1]);
+                                try { Json.WriteDurable(recorder.PathPrev, Json.Ser.Serialize(prevFlight)); } catch { }
                             }
                         }
                         lastShutdown = js;
@@ -2604,7 +2673,7 @@ namespace LoopMedic
             const double WakeGraceSeconds = 20;
             double wakeGraceUntil = 0;
             bool sleepSimDone = false;
-            DateTime lastMailTest = Clock.Now, lastFanMute = Clock.Now;   // only requests made after this start count
+            DateTime lastMailTest = Clock.Now, lastFanMute = Clock.Now, lastReport = Clock.Now;   // only requests made after this start count
             var fanWatch = new FanWatch(Paths.Root);
             string trayMismatchLogged = null;
 
@@ -3218,11 +3287,99 @@ namespace LoopMedic
                     { "healthWarning", health != null && health.WarningText != null ? new Dictionary<string, object> { { "id", Json.Iso(health.WarnedAt.Value) }, { "text", health.WarningText } } : null },
                     { "selfTest", selfTest != null ? new Dictionary<string, object> { { "at", Json.Str(selfTest, "at") }, { "ok", Json.Str(selfTest, "ok") == "True" } } : null },
                     { "fans", fans.ToArray() } });
+                // "Save sensor report" in the tray. It goes in the admin-only folder, never in control\; the tray copies it to
+                // the user's desktop. Written on its own thread, so a slow disk can't hold up the next check.
+                DateTime? reportAt = Control.Read("sensor-report.json", "at");
+                if (reportAt.HasValue && reportAt.Value > lastReport && reportAt.Value <= wall.AddSeconds(5) && (wall - reportAt.Value).TotalMinutes < 5)
+                {
+                    lastReport = reportAt.Value;
+                    try
+                    {
+                        var doc = new Dictionary<string, object> { { "at", Json.Iso(reportAt.Value) }, { "text", SensorReport(src, pump, cpuTemp, cpuNow, state, air, wall, degraded.Concat(notes), lastShutdown) } };
+                        ThreadPool.QueueUserWorkItem(delegate
+                        {
+                            try { Json.WriteAtomic(Path.Combine(Paths.Root, "sensor-report.json"), doc); Log.Write("Sensor report made for the tray."); }
+                            catch (Exception e) { Log.Write("Couldn't save the sensor report (" + e.Message + ")."); }
+                        });
+                    }
+                    catch (Exception e) { Log.Write("Couldn't make the sensor report (" + e.Message + ")."); }
+                }
                 if (File.Exists(Paths.SelfTest) && (selfTest == null || selfTestProc == null)) selfTest = Json.ReadFile(Paths.SelfTest, 16 * 1024) ?? selfTest;
             }
         }
 
         static LhmSensors OpenLhm() { return new LhmSensors(); }
+
+        // Windows' hardware error records around an unexpected stop; null = couldn't be read.
+        static List<Dictionary<string, object>> HardwareErrors(DateTime stopped)
+        {
+            try
+            {
+                if (opt.FakeSensors == null) return Recorder.ReadHardwareErrors(stopped.AddHours(-1));
+                var fe = Json.ReadFile(opt.FakeSensors, 1024 * 1024); object o;
+                return fe != null && fe.TryGetValue("hardwareErrors", out o) && o is object[] ? ((object[])o).OfType<Dictionary<string, object>>().ToList() : new List<Dictionary<string, object>>();
+            }
+            catch (Exception e) { Log.Write("Couldn't read Windows' hardware error records (" + e.Message + ")."); return null; }
+        }
+
+        // The tray's "Save sensor report": every reading, as text, for troubleshooting or a bug report. Made from what the
+        // last check already read. No PC name, user name or serial number goes in.
+        static string SensorReport(ISensorSource src, SensorInfo pump, SensorInfo cpuTemp, string cpu, string state, bool air, DateTime wall,
+                                   IEnumerable<string> problems, Dictionary<string, object> shutdown)
+        {
+            var b = new StringBuilder();
+            Action<string> L = t => b.Append(t).Append("\r\n");
+            L("LoopMedic sensor report");
+            L("Made " + wall.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " by LoopMedic " + Program.Version + ". It has no user name, PC name or serial numbers in it.");
+            L("");
+            L("Windows:      " + WindowsVersion());
+            L("Motherboard:  " + (string.IsNullOrEmpty(src.Board) ? "unknown" : src.Board));
+            L("CPU:          " + (string.IsNullOrEmpty(cpu) ? "unknown" : cpu));
+            L("LoopMedic:    " + state + ", " + (air ? "air cooler" : "AIO / water loop"));
+            L("Watching:     " + (pump != null ? pump.Name + " [" + pump.Id + "]" : "no pump or fan sensor") + "; " + (cpuTemp != null ? cpuTemp.Name + " [" + cpuTemp.Id + "]" : "no CPU temperature"));
+            foreach (string t in problems) L("Problem:      " + t);
+            if (shutdown != null && Json.Str(shutdown, "kind") == "unexpected")
+            {
+                DateTime? off = Json.Date(shutdown, "at");
+                L(""); L("Last unexpected power-off" + (off.HasValue ? " (" + off.Value.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + ")" : "") + ":");
+                foreach (string k in new[] { "kindLine", "verdictText", "hardwareText" }) if (!string.IsNullOrEmpty(Json.Str(shutdown, k))) L("  " + Json.Str(shutdown, k));
+            }
+            foreach (var chip in src.Sensors.GroupBy(x => x.HardwareType + "|" + x.HardwareName))
+            {
+                bool left = chip.First().HardwareType == BoardFans.Chip && !src.ReadController;
+                L(""); L("== " + chip.First().HardwareName + " (" + chip.First().HardwareType + ") ==");
+                if (left) { L("  not read: nothing on it is needed, and reading it can cause stutter on some ASUS boards"); continue; }
+                foreach (var kind in chip.GroupBy(x => x.Type))
+                {
+                    L("  " + kind.Key);
+                    foreach (var x in kind)
+                    {
+                        double? v = x.Read();
+                        L("    " + x.Name.PadRight(28) + " " + (v.HasValue ? v.Value.ToString("0.###", CultureInfo.InvariantCulture) + Unit(x.Type) : "no reading").PadLeft(14) + "   " + x.Id +
+                          (pump != null && x.Id == pump.Id ? "   <- watched" : cpuTemp != null && x.Id == cpuTemp.Id ? "   <- watched" : "") + (x.Blocked ? "   (old: another program is blocking this sensor)" : ""));
+                    }
+                }
+            }
+            return b.ToString();
+        }
+        static string Unit(string type)
+        {
+            switch (type)
+            {
+                case "Fan": return " rpm"; case "Temperature": return " \u00B0C"; case "Voltage": return " V"; case "Current": return " A"; case "Power": return " W";
+                case "Clock": return " MHz"; case "Load": case "Control": case "Level": return " %"; case "Flow": return " L/h";
+            }
+            return "";
+        }
+        static string WindowsVersion()
+        {
+            try
+            {
+                using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+                    return "build " + k.GetValue("CurrentBuildNumber") + "." + k.GetValue("UBR") + " (" + k.GetValue("DisplayVersion") + ")";   // "ProductName" still says Windows 10 on 11
+            }
+            catch { return "unknown"; }
+        }
         const string BlockedHelp = "Close other monitoring or fan-control apps (HWiNFO, AIDA64, FanControl...), or restart the PC.";
 
         static string CurrentBootId() { return BootIdFor(opt); }

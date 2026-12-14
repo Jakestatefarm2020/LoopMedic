@@ -63,7 +63,7 @@ class Rig:
                "clockOffsetSeconds": s["clockOffsetSeconds"], "privilegeFail": s["privilegeFail"]}
         if s.get("oneShot"):
             doc["oneShot"], doc["oneShotNonce"] = s["oneShot"], s["oneShotNonce"]
-        for k in ("bootId", "shutdownEvents", "updateThrows", "boardLock", "cpuLock"):   # power-off log tests: this "boot" + shutdown events; failing reads
+        for k in ("bootId", "shutdownEvents", "hardwareErrors", "bootSeconds", "updateThrows", "boardLock", "cpuLock"):   # power-off log tests: this "boot" + shutdown events; failing reads
             if k in s:
                 doc[k] = s[k]
         self.write_json("fake-sensors.json", doc)
@@ -1831,6 +1831,95 @@ def t_flight_unexpected_verdicts():
     expect("powered off unexpectedly" in rigs["heat"].log(), "logged at start-up", p)
     ck = read_rig_json(rigs["normal"], "checkup-period.json") or {}
     expect(len(ck.get("unexpected") or []) == 1, "counted for the monthly checkup", p)
+    return p
+
+
+def t_flight_hardware_errors():
+    def at(minutes):      # minutes before the last saved reading (which is 5 min old in flight_doc)
+        return (datetime.now() - timedelta(minutes=5 + minutes)).astimezone().isoformat()
+    cut = POWER_CUT
+    cases = {  # name: (shutdown events, hardware errors, code, words that must be in the text)
+        "none": (cut, [], "none", "recorded no hardware errors"),
+        "cpu": (cut, [{"id": 18, "at": at(-1)}], "fatal", "serious hardware error, reported by the processor."),
+        "gpu": (cut, [{"id": 1, "at": at(-1)}, {"id": 16, "at": at(-1)}], "fatal", "on a PCI Express device"),
+        "ram": (cut, [{"id": 46, "at": at(-1)}], "fatal", "in the memory (RAM)"),
+        "stopcode": ([{"id": 41, "BugcheckCode": 0x124}], [], "fatal", "0x124"),
+        "small": (cut, [{"id": 17, "at": at(m)} for m in (5, 10, 20)] + [{"id": 19, "at": at(30)}], "corrected", "corrected 4 smaller ones on a PCI Express device"),
+        "old": (cut, [{"id": 18, "at": at(60 * 24)}, {"id": 17, "at": at(60 * 5)}, {"id": 3, "at": at(2)}], "none", "recorded no hardware errors"),
+        "normal_shutdown": ([], [{"id": 18, "at": at(-1)}], None, "")}
+    rigs = {}
+    for k, (evs, hw, _, _) in cases.items():
+        r = Rig(f"hw_{k}"); r.push(bootId="311", shutdownEvents=evs, hardwareErrors=hw)
+        r.write_json("flight.json", flight_doc("310", [45] * 30, [2400] * 30))
+        rigs[k] = r.start(duration=10)
+    time.sleep(8); p = []
+    for k, r in rigs.items():
+        ls = r.status().get("lastShutdown") or {}; r.wait()
+        code, words = cases[k][2:]
+        expect(ls.get("hardware") == code and words in (ls.get("hardwareText") or ""), f"{k}: {ls.get('hardware')} ({ls.get('hardwareText')})", p)
+        expect(bool(ls.get("hardwareShort")) == (code == "fatal"), f"{k}: only a serious one goes in the notification ({ls.get('hardwareShort')})", p)
+        saved = ((read_rig_json(r, "flight-previous.json") or {}).get("shutdown") or {}).get("hardware")
+        expect(saved == code, f"{k}: saved with the recording ({saved})", p)
+    return p
+
+
+def t_flight_hardware_error_logged_late():
+    # Windows logs a serious error some seconds into the new boot, sometimes after LoopMedic started
+    r = Rig("hw_late"); r.push(bootId="311", shutdownEvents=POWER_CUT, hardwareErrors=[], bootSeconds=110)
+    r.write_json("flight.json", flight_doc("310", [45] * 30, [2400] * 30))
+    r.start(duration=40); time.sleep(6); early = r.status(); kept = read_rig_json(r, "flight-previous.json") or {}
+    r.push(hardwareErrors=[{"id": 18, "at": datetime.now().astimezone().isoformat()}])
+    for _ in range(28):      # ~10 s after the first look, later when every test runs at once
+        time.sleep(1); st = r.status()
+        if st.get("lastShutdown"):
+            break
+    r.wait(); p = []
+    expect(early.get("lastShutdown") is None and (kept.get("shutdown") or {}).get("verdict") == "normal", f"waits, with the verdict already safe on disk ({kept.get('shutdown')})", p)
+    expect((st.get("lastShutdown") or {}).get("hardware") == "fatal", f"found on the second look ({st.get('lastShutdown')})", p)
+    return p
+
+
+def t_flight_hardware_real_log():
+    # the real reader on this PC's own Windows log: every record there must be one it understands, and the query must run
+    d = os.path.join(BASE, "hw_real"); os.makedirs(d)
+    src, exe = os.path.join(d, "t.cs"), os.path.join(d, "t.exe")
+    with open(src, "w", encoding="utf-8") as f:
+        f.write("""using System; using System.Collections.Generic; using LoopMedic;
+static class HwReal { static void Main(string[] a) { var all = Recorder.ReadHardwareErrors(DateTime.Now.AddDays(-365)); Console.WriteLine("read " + all.Count);
+  foreach (var e in all) { var at = DateTime.Parse((string)e["at"]); var h = Recorder.Hardware(null, Recorder.ReadHardwareErrors(at.AddHours(-1)), at.AddSeconds(-40), at.AddSeconds(-10)); Console.WriteLine(e["id"] + "|" + h[0] + "|" + h[1]); } } }""")
+    fw = os.path.join(os.environ["SystemRoot"], "Microsoft.NET", "Framework64", "v4.0.30319"); lhm = os.path.join(REPO, "bin", "lhm")
+    c = subprocess.run([os.path.join(fw, "csc.exe"), "/nologo", "/main:HwReal", "/out:" + exe] +
+                       ["/r:" + x for x in ("System.dll", "System.Core.dll", "System.Web.Extensions.dll", "System.Security.dll", "System.IO.Compression.dll",
+                                            "System.IO.Compression.FileSystem.dll", os.path.join(fw, "netstandard.dll"), os.path.join(lhm, "LibreHardwareMonitorLib.dll"))] +
+                       [VERSION_SRC, src], capture_output=True, text=True, timeout=120)
+    if c.returncode != 0:
+        return ["didn't compile: " + c.stdout.strip()[-400:]]
+    out = subprocess.run([exe], capture_output=True, text=True, timeout=60); p = []
+    lines = out.stdout.splitlines()
+    expect(out.returncode == 0 and lines and lines[0].startswith("read "), f"the query runs ({out.stdout[-300:]}{out.stderr[-300:]})", p)
+    for x in lines[1:]:
+        i, code, text = x.split("|", 2)
+        print("      this PC's own record:", x)
+        if int(i) in (1, 16, 18, 20, 22, 24, 26, 29, 40, 42, 44, 46, 48):
+            expect(code == "fatal", f"a serious record is called serious ({x})", p)
+    return p
+
+
+def t_sensor_report():
+    r = board_rig("sensor_report", [(OPT, 0), (CHIPSET, 0)])
+    r.start("--board-look-seconds", 3, duration=26)
+    time.sleep(8); asked = datetime.now().astimezone(); r.control("sensor-report.json", "at", asked)
+    time.sleep(4); d = read_rig_json(r, "sensor-report.json") or {}; t = d.get("text") or ""
+    r.control("sensor-report.json", "at", datetime.now() + timedelta(hours=1))      # dated ahead: ignored
+    time.sleep(4); d2 = read_rig_json(r, "sensor-report.json") or {}; st = r.status()
+    r.wait(); p = []
+    expect(abs((datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", d.get("at", "2000-01-01T00:00:00+00:00"))) - asked).total_seconds()) < 0.005, f"answers that request ({d.get('at')})", p)
+    for want in (ASUS, "AMD Ryzen 7 5800X3D", "2400 rpm", "45 \u00b0C", PUMP_ID, "<- watched", "not read: nothing on it is needed", "Windows:      build "):
+        expect(want in t, f"has {want!r}", p)
+    for private in (os.environ.get("USERNAME"), os.environ.get("COMPUTERNAME")):
+        expect(not private or private.lower() not in t.lower(), "no user or PC name", p)
+    expect(d2.get("at") == d.get("at"), "a request dated ahead is ignored", p)
+    expect(st.get("state") == "ARMED", f"protection unaffected ({st.get('state')})", p)
     return p
 
 
