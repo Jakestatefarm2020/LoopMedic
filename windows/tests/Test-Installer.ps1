@@ -58,6 +58,7 @@ try {
 
     # B) good update, with a mail.json from setup next to the installer
     '{"Enabled":false,"Server":"from-setup"}' | Set-Content "$s2\mail.json" -Encoding UTF8
+    '{"answer":"hide","at":"2026-01-01T00:00:00"}' | Set-Content "$s2\board-fans.json" -Encoding UTF8
     $err = $null
     try { & "$s2\Install-LoopMedic.ps1" -InstallDir $dest -TaskName $task *> "$b\b.txt" } catch { $err = $_.Exception.Message }
     Check (-not $err) "B good update succeeds ($err)"
@@ -68,6 +69,8 @@ try {
     Check ($mail -and $mail.Server -eq 'from-setup') "B mail.json from setup was installed"
     Check (Test-MailLocked) "B mail.json is still locked"
     Check (-not (Test-Path "$s2\mail.json")) "B setup's own copy of mail.json was removed"
+    $board = try { Get-Content "$dest\board-fans.json" -Raw | ConvertFrom-Json } catch { $null }
+    Check ($board -and $board.answer -eq 'hide' -and -not (Test-Path "$s2\board-fans.json")) "B setup's answer about ASUS fans was installed, its own copy removed"
 
     # C) broken update: the new watchdog never reports in -> roll back to 9.9.2
     $err = $null
@@ -80,6 +83,8 @@ try {
     Check ((Get-Status) -eq '9.9.2' -and $fresh) "C 9.9.2 is running again and reporting (got $(Get-Status), fresh=$fresh)"
     $mail = try { Get-Content "$dest\mail.json" -Raw | ConvertFrom-Json } catch { $null }
     Check ($mail -and $mail.Server -eq 'from-setup') "C mail settings survive the rollback"
+    $board = try { Get-Content "$dest\board-fans.json" -Raw | ConvertFrom-Json } catch { $null }
+    Check ($board -and $board.answer -eq 'hide') "C an update without an answer keeps the one from before"
     Check ([bool](Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue)) "C task is registered again"
     Check ((Get-Content "$dest\loopmedic.log" -Raw) -like '*stub 9.9.3 (broken) started*') "C the broken version really was tried"
 }
