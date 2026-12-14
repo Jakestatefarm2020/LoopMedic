@@ -118,6 +118,10 @@ INSTALL (about 3 minutes)
             Pick 0 if your pump isn't on a motherboard header.
             Air cooler: a CPU fan that stops at idle ("zero RPM" / fan
             stop in the BIOS) can't be watched - setup tells you.
+            Some ASUS boards: if a fan is plugged into CPU_OPT, setup
+            says that checking it can cause stutter, and asks whether
+            you'll move the plug, want it hidden, or leave it alone.
+            To change your answer, run Install.bat again.
             It then asks whether to turn on the EXPERIMENTAL early
             warning (see below). N is fine; Y if you'd like to try it.
 

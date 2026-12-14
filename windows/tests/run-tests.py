@@ -57,7 +57,9 @@ class Rig:
             sensors.append({"id": "/amdcpu/0/load/0", "name": "CPU Total", "type": "Load", "hw": "Cpu", "value": s["load"]})
         if s["pumpPresent"]:
             sensors.insert(0, {"id": PUMP_ID, "name": "Fan #1", "type": "Fan", "hw": "SuperIO", "value": s["pump"]})
-        doc = {"cpuName": s["cpuName"], "sensors": sensors,
+        for i, (name, rpm) in enumerate(s.get("ec") or []):   # fans on the board's second sensor chip (embedded controller)
+            sensors.append({"id": f"/motherboard/ec/fan/{i}", "name": name, "type": "Fan", "hw": "EmbeddedController", "value": rpm})
+        doc = {"cpuName": s["cpuName"], "sensors": sensors, "boardName": s.get("board", ""),
                "clockOffsetSeconds": s["clockOffsetSeconds"], "privilegeFail": s["privilegeFail"]}
         if s.get("oneShot"):
             doc["oneShot"], doc["oneShotNonce"] = s["oneShot"], s["oneShotNonce"]
@@ -531,7 +533,202 @@ def t_lock_real_sensor_class():
     shutil.copy(EXE + ".config", exe + ".config")
     r = subprocess.run([exe], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
     p = [x for x in r.stdout.splitlines() if x.startswith("FAIL")]
-    expect(r.returncode == 0 and r.stdout.count("PASS") == 11, f"all 11 checks ran: rc {r.returncode}, {(r.stdout + r.stderr).strip()[-600:]}", p)
+    expect(r.returncode == 0 and r.stdout.count("PASS") == 12, f"all 12 checks ran: rc {r.returncode}, {(r.stdout + r.stderr).strip()[-600:]}", p)
+    return p
+
+
+# ---- fans on an ASUS board's second sensor chip
+ASUS, OPT, CHIPSET = "ASUS ROG STRIX X670E-E", "CPU Optional Fan", "Chipset Fan"
+
+
+def board_rig(name, ec, board=ASUS, **kw):
+    r = Rig(name, temp=45, **kw)
+    r.push(board=board, ec=ec)
+    return r
+
+
+def board_fans(st):
+    return {f["name"]: f["rpm"] for f in st.get("fans", []) if f["id"].startswith("/motherboard/ec")}
+
+
+def t_board_nothing_spinning_is_left_alone():
+    r = board_rig("board_nothing", [(OPT, 0), (CHIPSET, 0)]).start("--board-look-seconds", 3, duration=16)
+    time.sleep(8); s1 = r.status()
+    r.push(ec=[(OPT, 1500), (CHIPSET, 0)])      # not read any more, so this must not show up
+    time.sleep(4); s2 = r.status()
+    r.wait(); log = r.log(); p = []
+    expect(board_fans(s1) == {} and board_fans(s2) == {}, f"hidden ({board_fans(s1)}, {board_fans(s2)})", p)
+    expect(s1.get("boardFans") is None and s2.get("boardFans") is None, "nothing to ask", p)
+    expect(log.count("nothing is spinning on the second sensor chip") == 1, "said once in the log", p)
+    expect(s2.get("state") == "ARMED" and not s2.get("degraded"), f"still ARMED ({s2.get('state')}, {s2.get('degraded')})", p)
+    return p
+
+
+def t_board_asks_then_hides():
+    r = board_rig("board_hide", [(OPT, 1100), (CHIPSET, 2900)]).start("--board-look-seconds", 3, duration=18)
+    time.sleep(8); s1 = r.status()
+    r.control("board-fans.json", "at", datetime.now(), answer="hide")
+    time.sleep(5); s2 = r.status()
+    r.wait()
+    r.start("--board-look-seconds", 3, duration=9); time.sleep(7); s3 = r.status(); r.wait(); p = []
+    ask = s1.get("boardFans") or {}
+    expect(ask.get("board") == ASUS and ask.get("fans") == [OPT] and ask.get("builtIn") == [CHIPSET] and ask.get("canMove") is True and ask.get("pump") is False,
+           f"asks about the right fans ({ask})", p)
+    expect(board_fans(s1) == {OPT: 1100, CHIPSET: 2900}, f"nothing changes before the answer ({board_fans(s1)})", p)
+    expect(board_fans(s2) == {} and s2.get("boardFans") is None, f"hidden after the answer ({board_fans(s2)})", p)
+    expect(board_fans(s3) == {} and s3.get("boardFans") is None, f"still hidden after a restart ({board_fans(s3)})", p)
+    return p
+
+
+def t_board_hidden_fans_do_not_weaken_protection():
+    r = board_rig("board_hide_trip", [(OPT, 1100)])
+    r.write_json("board-fans.json", {"answer": "hide", "at": datetime.now().astimezone().isoformat()})
+    r.start("--board-look-seconds", 3, duration=30)
+    time.sleep(7); r.push(pump=0, temp=70)
+    time.sleep(14); st = r.status()
+    r.wait(); p = []
+    expect(st.get("state") == "TRIPPED", f"pump stop still trips ({st.get('state')})", p)
+    return p
+
+
+def t_board_leave_it_alone():
+    r = board_rig("board_keep", [(OPT, 1100)]).start("--board-look-seconds", 3, duration=14)
+    time.sleep(7); r.control("board-fans.json", "at", datetime.now(), answer="keep")
+    time.sleep(4); st = r.status()
+    r.wait(); p = []
+    expect(st.get("boardFans") is None and board_fans(st) == {OPT: 1100}, f"not asked again, fan still shown ({st.get('boardFans')}, {board_fans(st)})", p)
+    return p
+
+
+def t_board_move_promise():
+    r = board_rig("board_move", [(OPT, 1100)]).start("--board-look-seconds", 3, duration=12)
+    time.sleep(7); r.control("board-fans.json", "at", datetime.now(), answer="move")
+    r.wait()
+    r.start("--board-look-seconds", 3, duration=9); time.sleep(7); s1 = r.status(); r.wait()   # next start: not moved
+    r.push(ec=[(OPT, 0)])
+    r.start("--board-look-seconds", 3, duration=9); time.sleep(7); s2 = r.status(); r.wait()   # moved
+    saved = read_rig_json(r, "board-fans.json") or {}; p = []
+    ask = s1.get("boardFans") or {}
+    expect(ask.get("answer") == "move" and ask.get("since"), f"next start: the tray can remind them ({ask})", p)
+    expect(s2.get("boardFans") is None and board_fans(s2) == {}, f"moved: nothing more to say, chip not read ({s2.get('boardFans')}, {board_fans(s2)})", p)
+    expect(saved.get("answer") is None and "was moved" in r.log(), f"the promise is ticked off ({saved})", p)
+    return p
+
+
+def t_board_pump_on_the_chip_is_always_read():
+    r = board_rig("board_pump", [(OPT, 2600)], PumpSensorId="/motherboard/ec/fan/0").start("--board-look-seconds", 3, duration=34)
+    time.sleep(7); s1 = r.status()
+    r.control("board-fans.json", "at", datetime.now(), answer="hide")      # a hand-made file: the tray has no Hide here
+    time.sleep(4); s2 = r.status()
+    r.push(ec=[(OPT, 0)], temp=70)
+    time.sleep(14); s3 = r.status()
+    r.wait(); p = []
+    expect((s1.get("boardFans") or {}).get("pump") is True, f"says it's the pump ({s1.get('boardFans')})", p)
+    expect(s2.get("pumpRpm") == 2600 and board_fans(s2) == {OPT: 2600}, f"can't be hidden ({s2.get('pumpRpm')})", p)
+    expect(s3.get("state") == "TRIPPED", f"pump stop trips ({s3.get('state')})", p)
+    return p
+
+
+def t_board_other_makes_read_as_always():
+    r = board_rig("board_other", [("CPU Fan", 2100), ("GPU Fan", 0)], board="Framework Laptop 16").start("--board-look-seconds", 3, duration=11)
+    time.sleep(8); st = r.status()
+    r.wait(); p = []
+    expect(st.get("boardFans") is None and board_fans(st) == {"CPU Fan": 2100, "GPU Fan": 0}, f"nothing changes ({board_fans(st)})", p)
+    expect("Board fans" not in r.log(), "nothing in the log", p)
+    return p
+
+
+def t_board_bad_answers_ignored():
+    r = board_rig("board_bad", [(OPT, 1100)])
+    r.write_json("board-fans.json", {"answer": None, "at": datetime.now().astimezone().isoformat()})   # setup ran, no answer
+    r.start("--board-look-seconds", 3, duration=24)
+    time.sleep(6); p = []
+    for what, when, answer in (("dated ahead", datetime.now() + timedelta(hours=1), "hide"), ("older than setup", datetime.now() - timedelta(hours=1), "hide"),
+                               ("not one of the answers", datetime.now(), "format c:")):
+        r.control("board-fans.json", "at", when, answer=answer)
+        time.sleep(4); st = r.status()
+        expect((st.get("boardFans") or {}).get("fans") == [OPT] and board_fans(st) == {OPT: 1100}, f"{what}: ignored ({st.get('boardFans')})", p)
+    r.wait()
+    expect("format c" not in r.log(), "nothing typed into the file reaches the log", p)
+    return p
+
+
+def t_board_looks_again_after_sleep():
+    # "Shut down" with Windows' Fast Startup looks like a sleep to the watchdog: a fan plugged in meanwhile is found
+    r = board_rig("board_sleep", [(OPT, 0)]).start("--board-look-seconds", 4, "--simulate-sleep", 15, "--simulate-sleep-at", 12, duration=50)
+    time.sleep(10); s1 = r.status()
+    r.push(ec=[(OPT, 1100)])
+    asked = None
+    for _ in range(35):
+        time.sleep(1)
+        asked = asked or r.status().get("boardFans")
+    r.wait(); p = []
+    expect(board_fans(s1) == {}, f"left alone before ({board_fans(s1)})", p)
+    expect((asked or {}).get("fans") == [OPT], f"asks after the wake ({asked})", p)
+    return p
+
+
+def setup_words(ask_args):
+    """What both setups would say: runs Get-BoardFanAsk from Setup-LoopMedic.ps1 on made-up sensors."""
+    src = open(os.path.join(REPO, "package", "Setup-LoopMedic.ps1"), encoding="utf-8").read().replace("\r\n", "\n")
+    fn = src[src.index("function Get-BoardFanAsk"):src.index("# The answer goes next to the installer")]
+    sens = "@(" + ",".join(f"[pscustomobject]@{{Identifier='/ec/{i}';Name='{n}';SensorType='Fan';Value={v};Hardware=[pscustomobject]@{{HardwareType='EmbeddedController'}}}}"
+                           for i, (n, v) in enumerate(ask_args[0])) + ")"
+    ps = fn + f"\n$a = Get-BoardFanAsk 'ASUS TEST' {sens} '{ask_args[1]}' '/amdcpu/0'\n$a.Title; $a.Text; \"$($a.More)\"; $a.Steps; $a.Choices | Where-Object {{ $_[0] -eq 'hide' }} | ForEach-Object {{ $_[1] }}"
+    out = subprocess.run(["powershell", "-NoProfile", "-EncodedCommand", base64.b64encode(ps.encode("utf-16-le")).decode()], capture_output=True, text=True, timeout=60)
+    return out.stdout.replace("\r\n", "\n").rstrip("\n").split("\n")
+
+
+def t_board_tray_words():
+    # how often the tray warns (twice, one reminder), and that setup and tray say exactly the same
+    d = os.path.join(BASE, "board_words"); os.makedirs(d)
+    exe = os.path.join(d, "board-fans-check.exe")
+    fw = os.path.join(os.environ["SystemRoot"], "Microsoft.NET", "Framework64", "v4.0.30319")
+    wm = os.path.join(os.environ["SystemRoot"], "System32", "WinMetadata")
+    refs = ["System.dll", "System.Core.dll", "System.Web.Extensions.dll", "System.Security.dll", "System.Drawing.dll", "System.Windows.Forms.dll",
+            "System.IO.Compression.dll", "System.IO.Compression.FileSystem.dll"] + [os.path.join(wm, f"Windows.{x}.winmd") for x in ("UI", "Data", "Foundation")] + \
+           [os.path.join(fw, x) for x in ("System.Runtime.dll", "System.Runtime.WindowsRuntime.dll", "System.Runtime.InteropServices.WindowsRuntime.dll")]
+    c = subprocess.run([os.path.join(fw, "csc.exe"), "/nologo", "/main:LoopMedicTray.BoardFansCheck", "/out:" + exe] + ["/r:" + x for x in refs] +
+                       [os.path.join(REPO, "tray", "LoopMedicTray.cs"), os.path.join(HERE, "board-fans-check.cs")], capture_output=True, text=True, timeout=120)
+    if c.returncode != 0:
+        return ["didn't compile: " + c.stdout.strip()[-400:]]
+    out = subprocess.run([exe], capture_output=True, text=True, timeout=60).stdout.splitlines()
+    p = [x for x in out if x.startswith("FAIL")]
+    expect(sum(x.startswith("PASS") for x in out) == 9, f"all 9 checks ran ({out[:12]})", p)
+    tray = {}
+    for x in out:
+        if x.startswith("SAY|"):
+            _, name, line = x.split("|", 2); tray.setdefault(name, []).append(line)
+    cases = {"header": ([(OPT, 1100), (CHIPSET, 0)], ""), "header+chipset": ([(OPT, 1100), (CHIPSET, 2900)], ""), "pump": ([(OPT, 2600)], "/ec/0"),
+             "chipset": ([(OPT, 0), (CHIPSET, 2900)], ""), "chipset+vrm": ([(CHIPSET, 2900), ("VRM Heat Sink Fan", 3000)], "")}
+    for name, args in cases.items():
+        s = setup_words(args)
+        t = tray.get(name, [])
+        if name.startswith("chipset"):          # nothing to move there: the steps are never shown
+            s, t = s[:3] + s[-1:], t[:3] + t[-1:]
+        expect(s == t, f"{name}: setup and tray say the same\n            setup: {s}\n            tray:  {t}", p)
+    return p
+
+
+def t_board_setup_asks():
+    setup_ps = os.path.join(REPO, "package", "Setup-LoopMedic.ps1"); p = []
+    for name, ec, answers, want, says in (("hide", [(OPT, 1100)], "2\n", "hide", "ASUS ROG STRIX X670E-E detected"), ("move", [(OPT, 1100)], "1\n", "move", "such as CHA_FAN"),
+                                          ("none", [(OPT, 0)], "", None, "")):
+        r = board_rig("board_setup_" + name, ec)
+        shutil.copy(os.path.join(REPO, "package", "config.template.json"), os.path.join(r.root, "config.json"))
+        # AIO (1), fan #1 (1), [the board question], CPU limit 80, early warning n, mail n
+        out = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", setup_ps, "-Cli", "-FakeSensors", r.fake, "-OutRoot", r.root],
+                             input=f"1\n1\n{answers}80\nn\nn\n", capture_output=True, text=True, timeout=60)
+        try:
+            got = json.load(open(os.path.join(r.root, "board-fans.json"), encoding="utf-8-sig"))
+        except OSError as e:
+            got = {"answer": repr(e)}
+        expect(out.returncode == 0 and got.get("answer") == want, f"{name}: rc {out.returncode}, saved {got}, {out.stderr.strip()[-300:]}", p)
+        expect(says in out.stdout and (want is not None or "can cause stutter" not in out.stdout), f"{name}: wording ({out.stdout[-900:]})", p)
+        if want == "hide":      # the watchdog takes setup's answer: no question from the tray
+            r.write_json("config.json", {**BASE_CONFIG})
+            r.start("--board-look-seconds", 3, duration=9); time.sleep(7); st = r.status(); r.wait()
+            expect(st.get("boardFans") is None and board_fans(st) == {}, f"hidden from the first start ({st.get('boardFans')}, {board_fans(st)})", p)
     return p
 
 

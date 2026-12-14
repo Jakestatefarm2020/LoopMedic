@@ -45,7 +45,7 @@ namespace LoopMedicTray
             {
                 if (args[i] == "--dir") dir = args[i + 1];
                 if (args[i] == "--theme") Theme.Apply(args[i + 1]);   // screenshots: a theme for this run only (not saved)
-                if (args[i] == "--show") show = args[i + 1];          // screenshots: also open "log" (power-off log) or "checkup"
+                if (args[i] == "--show") show = args[i + 1];          // screenshots: also open "log" (power-off log), "checkup" or "board-fans"
                 if (args[i] == "--fake-gpu") GpuReader.FakeFile = args[i + 1];   // screenshots: made-up graphics card (no real hardware shown)
             }
             // one tray per data folder (a test tray with --dir can run next to the real one)
@@ -92,6 +92,7 @@ namespace LoopMedicTray
         public string HealthId, HealthText;
         public bool MailOn, EarlyWarningOn;   // early warning (pump slowing down): a notification only, never drawn in the panel
         public bool SelfTestOk;
+        public BoardFanAsk BoardFans;   // ASUS: fans on the board's second sensor chip, and nobody answered yet (or "I'll move it")
         public string CpuName = "";
         public DateTime? PausedUntil, TripDeadline;
         public string TripKind, TripReason, TripId, Version = "";
@@ -109,6 +110,11 @@ namespace LoopMedicTray
         {
             object o;
             return d.TryGetValue(k, out o) && o != null ? Convert.ToString(o, CultureInfo.InvariantCulture) : null;
+        }
+        static List<string> Names(Dictionary<string, object> d, string k)
+        {
+            object o;
+            return d.TryGetValue(k, out o) && o is object[] ? ((object[])o).Where(x => x != null).Select(x => Convert.ToString(x)).ToList() : new List<string>();
         }
         static DateTime? Date(Dictionary<string, object> d, string k)
         {
@@ -174,6 +180,13 @@ namespace LoopMedicTray
                     var stt = (Dictionary<string, object>)sub;
                     st.SelfTestAt = Date(stt, "at"); st.SelfTestOk = (Str(stt, "ok") ?? "").ToLowerInvariant() == "true";
                 }
+                if (d.TryGetValue("boardFans", out sub) && sub is Dictionary<string, object>)
+                {
+                    var bf = (Dictionary<string, object>)sub;
+                    st.BoardFans = new BoardFanAsk {
+                        Board = Str(bf, "board") ?? "", Fans = Names(bf, "fans"), BuiltIn = Names(bf, "builtIn"), Answer = Str(bf, "answer"), Since = Date(bf, "since"),
+                        CanMove = (Str(bf, "canMove") ?? "").ToLowerInvariant() == "true", Pump = (Str(bf, "pump") ?? "").ToLowerInvariant() == "true" };
+                }
                 object dg;
                 if (d.TryGetValue("degraded", out dg))
                 {
@@ -202,6 +215,83 @@ namespace LoopMedicTray
             }
             catch { st.State = "OFFLINE"; }
             return st;
+        }
+    }
+
+    // Fans on an ASUS board's second sensor chip (the watchdog's BoardFans explains why): what to say, and how often.
+    class BoardFanAsk
+    {
+        public string Board = "", Answer;
+        public List<string> Fans = new List<string>(), BuiltIn = new List<string>();   // on a header / part of the board
+        public bool CanMove, Pump;
+        public DateTime? Since;   // when they said "I'll move it"
+
+        static string Plain(string n)
+        {
+            if (n.Equals("CPU Optional Fan", StringComparison.OrdinalIgnoreCase)) return "CPU_OPT";
+            return n;
+        }
+        static string Join(List<string> l) { return l.Count < 2 ? string.Join("", l) : string.Join(", ", l.Take(l.Count - 1)) + " and " + l[l.Count - 1]; }
+        public string Header { get { return Join(Fans.Select(Plain).ToList()); } }
+        string Own { get { return Join(BuiltIn.Select(n => n.Replace("Fan", "fan").Replace("Chipset", "chipset").Replace("Heat Sink", "heatsink")).ToList()); } }
+        bool Many { get { return Fans.Count + BuiltIn.Count > 1; } }
+        public string HideText { get { return Many ? "Hide these fans" : "Hide this fan"; } }
+        public string Title { get { return Board + " detected"; } }
+
+        public string Text
+        {
+            get
+            {
+                if (Answer == "move")
+                    return "You said you'd move the plug on " + Header + ", but " + (Pump ? "your pump" : "a fan") + " is still on it. Checking this header can cause stutter on some ASUS boards.";
+                if (!CanMove)
+                    return "Checking your board's built-in " + Own + " can cause stutter on some ASUS boards. If you notice stutter, hide " + (Many ? "them" : "it") +
+                           ": LoopMedic stops checking, and the " + (Many ? "fans keep" : "fan keeps") + " working as before.";
+                return (Pump ? "Your pump" : "A fan") + " is plugged into " + Header + ". Checking this header can cause stutter on some ASUS boards. If you notice stutter, move the plug to another header.";
+            }
+        }
+        // Smaller print under it, or null.
+        public string More
+        {
+            get
+            {
+                if (Pump) return "LoopMedic needs this reading to protect your PC, so it can't be hidden.";
+                if (CanMove && BuiltIn.Count > 0) return "Hiding also covers the built-in " + Own + ", which " + (BuiltIn.Count > 1 ? "are" : "is") + " checked the same way.";
+                return null;
+            }
+        }
+        public string[] Steps
+        {
+            get
+            {
+                return Pump
+                    ? new[] { "Shut the PC down first. Unplugging the pump while it's on makes LoopMedic power the PC off.",
+                              "Move the plug to another header. AIO_PUMP is best if you have it. The pump must run at full speed there.",
+                              "Start the PC and run Install.bat again right away. Until then LoopMedic still watches the old header." }
+                    : new[] { "Shut the PC down.",
+                              "Move the plug from " + Header + " to another fan header, such as CHA_FAN.",
+                              "Start the PC. LoopMedic notices by itself and stops checking the old header." };
+            }
+        }
+
+        // What to show now: "ask" (at most twice, on two different sign-ins), "remind" (once, at a sign-in after they
+        // said they'd move it), or null. seen = what was already shown; a line to remember is added to it.
+        public string Next(List<string> seen, DateTime signedIn)
+        {
+            string key;
+            if (Answer == "move")
+            {
+                if (!Since.HasValue || signedIn <= Since.Value) return null;   // the PC wasn't restarted since: nothing could be moved yet
+                key = "remind|" + Board + "|" + Since.Value.ToString("o");
+                if (seen.Contains(key)) return null;
+                seen.Add(key);
+                return "remind";
+            }
+            string head = "ask|" + Board + "|" + (CanMove ? "header" : "built-in") + "|";
+            key = head + signedIn.ToString("o");
+            if (seen.Contains(key) || seen.Count(l => l.StartsWith(head)) >= 2) return null;
+            seen.Add(key);
+            return "ask";
         }
     }
 
@@ -435,6 +525,8 @@ namespace LoopMedicTray
 
             ni.ContextMenuStrip = menu;
             ni.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) TogglePanel(); };
+            ni.BalloonTipClicked += delegate { var a = balloonClick; balloonClick = null; if (a != null) a(); };
+            ni.BalloonTipClosed += delegate { balloonClick = null; };
             ni.Visible = true;
 
             timer.Interval = 1000;
@@ -610,6 +702,43 @@ namespace LoopMedicTray
             Notice("LoopMedic early warning: " + Current.cooler + " slowing down", Current.HealthText, false, ToolTipIcon.Warning);
         }
 
+        // ASUS boards with a fan on the second sensor chip: a notification, and a small window when it's clicked.
+        List<string> boardSeen;
+        BoardFansForm boardForm;
+        void NotifyBoardFans()
+        {
+            var ask = Current.BoardFans;
+            if (ask == null || Current.State == "OFFLINE" || Current.TripKind != null) return;
+            string f = Path.Combine(dir == AppDomain.CurrentDomain.BaseDirectory ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LoopMedic") : dir, "seen-board-fans.txt");
+            if (boardSeen == null)
+            {
+                boardSeen = new List<string>();
+                try { if (File.Exists(f)) boardSeen = File.ReadAllLines(f).Where(l => l.Length > 0).ToList(); } catch { }
+            }
+            string what = ask.Next(boardSeen, SignIn.Time);
+            if (what == null) return;
+            try { Directory.CreateDirectory(Path.GetDirectoryName(f)); File.WriteAllLines(f, boardSeen.Skip(Math.Max(0, boardSeen.Count - 20)).ToArray()); } catch { }
+            powerOffNoticeAt = DateTime.Now;
+            Notice(ask.Title, ask.Text + " Click to choose.", false, ToolTipIcon.Warning, ShowBoardFans);
+        }
+        public void ShowBoardFans()
+        {
+            if (boardForm != null && !boardForm.IsDisposed) { boardForm.Activate(); return; }
+            if (Current.BoardFans == null) return;   // answered or moved meanwhile
+            boardForm = new BoardFansForm(this, Current.BoardFans);
+            boardForm.Show(); boardForm.Activate();
+        }
+        public bool AnswerBoardFans(string answer)
+        {
+            try
+            {
+                if (!Directory.Exists(controlDir)) Directory.CreateDirectory(controlDir);
+                File.WriteAllText(Path.Combine(controlDir, "board-fans.json"), "{\"answer\":\"" + answer + "\",\"at\":\"" + DateTime.Now.ToString("o", CultureInfo.InvariantCulture) + "\"}");
+                return true;
+            }
+            catch { Balloon("Couldn't reach LoopMedic's control folder. Reinstall LoopMedic."); return false; }
+        }
+
         public void Relearn()
         {
             string w = Current.cooler;
@@ -626,6 +755,7 @@ namespace LoopMedicTray
             if ((DateTime.Now - powerOffNoticeAt).TotalSeconds >= 15) NotifyShutdown();
             if ((DateTime.Now - powerOffNoticeAt).TotalSeconds >= 15) NotifyCheckup();
             if ((DateTime.Now - powerOffNoticeAt).TotalSeconds >= 15) NotifyHealth();
+            if ((DateTime.Now - powerOffNoticeAt).TotalSeconds >= 15) NotifyBoardFans();
             if ((DateTime.Now - powerOffNoticeAt).TotalSeconds < 15) return;   // let that one be read first
             string s = Current.State;
             string problem;
@@ -727,9 +857,14 @@ namespace LoopMedicTray
 
         // A notification: a Windows toast (stays in the notification center; important ones stay on screen until
         // dismissed), or the old tray balloon if toasts aren't available.
-        void Notice(string title, string text, bool important, ToolTipIcon icon)
+        // onClick: what a click on it does (on this thread), if anything.
+        Action balloonClick;
+        void Notice(string title, string text, bool important, ToolTipIcon icon, Action onClick = null)
         {
-            if (!Toast.Show(title, text, important)) ni.ShowBalloonTip(important ? 15000 : 10000, title, text, icon);
+            if (onClick != null && !ui.IsHandleCreated) ui.CreateControl();   // here, on the tray's own thread: the click arrives on another one
+            if (Toast.Show(title, text, important, onClick == null ? (Action)null : delegate { RunOnUi(onClick); })) return;
+            balloonClick = onClick;
+            ni.ShowBalloonTip(important ? 15000 : 10000, title, text, icon);
         }
 
         // ---- actions
@@ -802,6 +937,7 @@ namespace LoopMedicTray
         // After an update the new tray says so once.
         void NotifyIfUpdated()
         {
+            if (dir != AppDomain.CurrentDomain.BaseDirectory) return;   // a test tray (--dir) isn't an update
             try
             {
                 string f = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LoopMedic", "last-version.txt");
@@ -855,7 +991,7 @@ namespace LoopMedicTray
         public void ShowSoon(string what)
         {
             var once = new System.Windows.Forms.Timer { Interval = 6000 };
-            once.Tick += delegate { once.Stop(); once.Dispose(); if (what == "log") ShowFlightLog(); else if (what == "checkup") ShowCheckup(); };
+            once.Tick += delegate { once.Stop(); once.Dispose(); if (what == "log") ShowFlightLog(); else if (what == "checkup") ShowCheckup(); else if (what == "board-fans") ShowBoardFans(); };
             once.Start();
         }
         public void OpenPanelSoon()
@@ -1715,6 +1851,89 @@ namespace LoopMedicTray
         }
     }
 
+    // The question about fans on an ASUS board's second sensor chip. Closing it without an answer changes nothing.
+    class BoardFansForm : InfoForm
+    {
+        readonly TrayContext app; readonly BoardFanAsk ask; bool steps;
+        public BoardFansForm(TrayContext app, BoardFanAsk ask) : base("LoopMedic", 500, 220) { this.app = app; this.ask = ask; }
+        void Choose(string a)
+        {
+            if (!app.AnswerBoardFans(a)) return;
+            if (a != "move") { Close(); return; }
+            steps = true; hover = null; Cursor = Cursors.Default; Invalidate();
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            buttons.Clear();
+            float W = ClientSize.Width, pad = 18 * S, y = 14 * S, w = W - pad * 2, bh = 30 * S;
+            using (var fHead = new Font("Segoe UI Semibold", 16f * S, GraphicsUnit.Pixel))
+            using (var fBody = new Font("Segoe UI", 13f * S, GraphicsUnit.Pixel))
+            using (var fSmall = new Font("Segoe UI", 12f * S, GraphicsUnit.Pixel))
+            using (var bText = new SolidBrush(Theme.Text)) using (var bDim = new SolidBrush(Theme.Dim))
+            {
+                y += Wrapped(g, steps ? "How to move it" : ask.Title, fHead, bText, pad, y, w) + 8 * S;
+                if (steps)
+                {
+                    for (int i = 0; i < ask.Steps.Length; i++)
+                    {
+                        g.DrawString((i + 1) + ".", fBody, bDim, pad, y);
+                        y += Wrapped(g, ask.Steps[i], fBody, bText, pad + 18 * S, y, w - 18 * S) + 6 * S;
+                    }
+                    y += 8 * S;
+                    Button(g, new RectangleF(W - pad - 120 * S, y, 120 * S, bh), "Close", delegate { Close(); }, fSmall);
+                }
+                else
+                {
+                    y += Wrapped(g, ask.Text, fBody, bText, pad, y, w) + 8 * S;
+                    if (ask.More != null) y += Wrapped(g, ask.More, fSmall, bDim, pad, y, w) + 6 * S;
+                    y += 8 * S;
+                    float x = pad, gap = 8 * S;
+                    int n = (ask.CanMove ? 1 : 0) + (ask.Pump ? 0 : 1) + 1;
+                    float bw = (w - gap * (n - 1)) / n;
+                    if (ask.CanMove) { Button(g, new RectangleF(x, y, bw, bh), "I'll move it", delegate { Choose("move"); }, fSmall); x += bw + gap; }
+                    if (!ask.Pump) { Button(g, new RectangleF(x, y, bw, bh), ask.HideText, delegate { Choose("hide"); }, fSmall); x += bw + gap; }
+                    Button(g, new RectangleF(x, y, bw, bh), "Leave it alone", delegate { Choose("keep"); }, fSmall);
+                }
+                y += bh + 14 * S;
+            }
+            Fit(y);
+        }
+    }
+
+    // When this user signed in. A shutdown always ends the sign-in (with Fast Startup the PC's own uptime doesn't
+    // start over), so this is how the tray knows whether the PC was off since some moment.
+    static class SignIn
+    {
+        [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool WTSQuerySessionInformation(IntPtr server, int session, int info, out IntPtr buffer, out int bytes);
+        [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr p);
+        static DateTime? time;
+        public static DateTime Time
+        {
+            get
+            {
+                if (time.HasValue) return time.Value;
+                IntPtr p = IntPtr.Zero; int n;
+                try
+                {
+                    // WTSINFOW ends with six 8-byte times: ..., LogonTime, CurrentTime
+                    if (WTSQuerySessionInformation(IntPtr.Zero, -1, 24, out p, out n) && n >= 16)
+                    {
+                        long t = Marshal.ReadInt64(p, n - 16);
+                        if (t > 0) time = DateTime.FromFileTime(t);
+                    }
+                }
+                catch { }
+                finally { if (p != IntPtr.Zero) WTSFreeMemory(p); }
+                if (!time.HasValue) time = Process.GetCurrentProcess().StartTime;
+                return time.Value;
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ trip pop-up
     // Update check (only when the user clicks the version in the panel). Asks GitHub for the latest release,
     // downloads LoopMedic.zip + LoopMedic.zip.sig, and refuses anything the release key didn't sign.
@@ -1958,10 +2177,12 @@ namespace LoopMedicTray
         const string AppId = "LoopMedic.Tray";
         static bool registered, broken;
 
-        public static bool Show(string title, string text, bool stayUntilDismissed)
+        static readonly List<object> clickable = new List<object>();   // kept alive, or Windows can't report the click
+
+        public static bool Show(string title, string text, bool stayUntilDismissed, Action onClick = null)
         {
             if (broken) return false;
-            try { Register(); ShowCore(title, text, stayUntilDismissed); return true; }
+            try { Register(); ShowCore(title, text, stayUntilDismissed, onClick); return true; }
             catch { broken = true; return false; }
         }
 
@@ -1986,7 +2207,7 @@ namespace LoopMedicTray
 
         // Kept separate so a missing WinRT (very old Windows) fails here, inside Show's try, not at startup.
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-        static void ShowCore(string title, string text, bool stay)
+        static void ShowCore(string title, string text, bool stay, Action onClick)
         {
             string x = "<toast" + (stay ? " scenario='reminder'" : "") + "><visual><binding template='ToastGeneric'>" +
                        "<text>" + System.Security.SecurityElement.Escape(title) + "</text>" +
@@ -1994,7 +2215,12 @@ namespace LoopMedicTray
                        (stay ? "<actions><action activationType='system' arguments='dismiss' content=''/></actions>" : "") + "</toast>";
             var xml = new Windows.Data.Xml.Dom.XmlDocument();
             xml.LoadXml(x);
-            Windows.UI.Notifications.ToastNotificationManager.CreateToastNotifier(AppId).Show(new Windows.UI.Notifications.ToastNotification(xml));
+            Windows.UI.Notifications.ToastNotificationManager.CreateToastNotifier(AppId).Show(Clickable(new Windows.UI.Notifications.ToastNotification(xml), onClick));
+        }
+        static Windows.UI.Notifications.ToastNotification Clickable(Windows.UI.Notifications.ToastNotification n, Action onClick)
+        {
+            if (onClick != null) { n.Activated += delegate { onClick(); }; clickable.Add(n); }
+            return n;
         }
     }
 

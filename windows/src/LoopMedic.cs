@@ -48,6 +48,7 @@ namespace LoopMedic
         public string Package, Signature, TestKey;   // --apply-update
         public int NpClearSeconds = 120;   // healthy this long before "Protecting again" (tests make it short)
         public int StuckSeconds = 600;     // a reading that hasn't changed this long (pump: 3x) counts as stuck (tests make it short)
+        public int BoardLookSeconds = 30;  // ASUS second sensor chip: how long to look for spinning fans after a start (tests make it short)
         public int FanStopSeconds = 60, FanCoolStopSeconds = 900, FanHotStopSeconds = 120;   // dead case-fan warning thresholds (tests make them short)
         public double FanLearnDays = 2.0;   // zero-RPM learning period (tests make it short)
         public int Duration, SimulateStall, SimulateSleep, SimulateSleepAt = 10, SimulateBusy, SimulateBusyAt = 10, SimulateHealthy, Delay = 30, CrashAfter, HangAfter, Parent;
@@ -92,6 +93,7 @@ namespace LoopMedic
                     case "--simulate-pump": o.SimulatePump = ParseDouble(next(), -1); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--crash-after": o.CrashAfter = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--np-clear-seconds": o.NpClearSeconds = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
+                    case "--board-look-seconds": o.BoardLookSeconds = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--stuck-seconds": o.StuckSeconds = ParseInt(next()); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--fan-stop-seconds": o.FanStopSeconds = Math.Max(2, ParseInt(next())); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
                     case "--fan-cool-stop-seconds": o.FanCoolStopSeconds = Math.Max(2, ParseInt(next())); o.PassThrough.Add(k); o.PassThrough.Add(a[i]); pass = false; break;
@@ -520,6 +522,8 @@ namespace LoopMedic
     {
         void Update();
         List<SensorInfo> Sensors { get; }
+        string Board { get; }                  // "ASUS ROG STRIX X670E-E GAMING WIFI"
+        bool ReadController { get; set; }      // false = leave the board's embedded controller alone (see BoardFans)
         void Close();
     }
 
@@ -537,14 +541,17 @@ namespace LoopMedic
         SharedLock boardLock, cpuLock;
         public FakeSensors(string path)
         {
-            this.path = path; Active = true;
+            this.path = path; Active = true; ReadController = true;
             var d = Json.ReadFile(path, 1024 * 1024);
+            Board = d != null ? Json.Str(d, "boardName") ?? "" : "";
             string b = d != null ? Json.Str(d, "boardLock") : null, c = d != null ? Json.Str(d, "cpuLock") : null;
             if (b != null) boardLock = SharedLock.Open(b);
             if (c != null) cpuLock = SharedLock.Open(c);
             Load(true);
         }
         public List<SensorInfo> Sensors { get { return sensors; } }
+        public string Board { get; private set; }
+        public bool ReadController { get; set; }
         public void Close() { }
         public void Update()
         {
@@ -580,6 +587,7 @@ namespace LoopMedic
                     if (id == null) continue;
                     seen.Add(id);
                     bool isCpu = Json.Str(s, "hw") == "Cpu", needsLock = !isCpu || Json.Str(s, "type") == "Temperature";
+                    if (!first && !ReadController && Json.Str(s, "hw") == "EmbeddedController") continue;
                     if (!first && needsLock && !(isCpu ? cpuHeld : boardHeld)) continue;   // skipped read: the old value stays
                     values[id] = Json.Num(s, "value");
                     if (first)
@@ -617,8 +625,11 @@ namespace LoopMedic
     {
         readonly LibreHardwareMonitor.Hardware.Computer computer;
         readonly List<SensorInfo> sensors = new List<SensorInfo>();
+        public string Board { get; private set; }
+        public bool ReadController { get; set; }
         public LhmSensors()
         {
+            ReadController = true;
             computer = new LibreHardwareMonitor.Hardware.Computer();
             computer.IsCpuEnabled = true;
             computer.IsMotherboardEnabled = true;
@@ -630,6 +641,7 @@ namespace LoopMedic
             Update();
             foreach (var hw in computer.Hardware)
             {
+                if (hw.HardwareType == LibreHardwareMonitor.Hardware.HardwareType.Motherboard) Board = hw.Name;
                 Add(hw);
                 foreach (var sub in hw.SubHardware) Add(sub);
             }
@@ -646,24 +658,6 @@ namespace LoopMedic
                     return hw.Identifier.ToString().StartsWith("/amdcpu", StringComparison.OrdinalIgnoreCase) ? cpuLock : null;
             }
             return null;
-        }
-
-        // Some ASUS boards have a second sensor chip, the embedded controller, which Windows also depends on. Reading
-        // it every 2 s can make the whole PC stutter (games and sound too). So once the pump and CPU sensors are
-        // known it isn't read again - unless one of them is on it: protection comes first.
-        readonly HashSet<LibreHardwareMonitor.Hardware.IHardware> skipped = new HashSet<LibreHardwareMonitor.Hardware.IHardware>();
-        public void SkipUnusedController(params SensorInfo[] needed)
-        {
-            foreach (var hw in computer.Hardware)
-                foreach (var sub in hw.SubHardware)
-                {
-                    if (sub.HardwareType != LibreHardwareMonitor.Hardware.HardwareType.EmbeddedController) continue;
-                    var ids = new HashSet<string>(sub.Sensors.Select(s => s.Identifier.ToString()));
-                    if (needed.Any(n => n != null && ids.Contains(n.Id))) continue;
-                    skipped.Add(sub);
-                    sensors.RemoveAll(s => ids.Contains(s.Id));
-                    Log.Write("Not reading the board's embedded controller (nothing on it is needed, and reading it can make some PCs stutter).");
-                }
         }
 
         void Add(LibreHardwareMonitor.Hardware.IHardware hw)
@@ -704,7 +698,7 @@ namespace LoopMedic
         }
         void One(LibreHardwareMonitor.Hardware.IHardware hw)
         {
-            if (skipped.Contains(hw)) return;
+            if (!ReadController && hw.HardwareType == LibreHardwareMonitor.Hardware.HardwareType.EmbeddedController) return;
             SharedLock l = LockFor(hw);
             bool held = l != null && l.Enter();
             try { hw.Update(); }   // with or without the lock, as before
@@ -1719,6 +1713,122 @@ namespace LoopMedic
         }
     }
 
+    // ------------------------------------------------------------------ fans on an ASUS board's second sensor chip
+    // Some ASUS boards have a second sensor chip, the embedded controller, which Windows itself also depends on.
+    // Reading it every 2 s can make the whole PC stutter on some of them (games and sound too). It holds only a few
+    // fans: the CPU_OPT header, and the small chipset and VRM fans built into the board. So:
+    //   - after every start (and wake: "Shut down" with Fast Startup is one) look at it for a little while
+    //   - nothing spinning there: say so in the log and leave the chip alone
+    //   - something spinning: keep reading it, and let the tray ask the user once what they want:
+    //       "move" = they'll move the plug   "hide" = stop reading it   "keep" = leave everything as it is
+    //   - a chip with the pump or CPU sensor on it is always read: protection comes first, whatever the answer
+    // Until there is an answer nothing changes. Other makes (a Framework laptop's only fans are on such a chip) are
+    // read as always and never asked.
+    class BoardFans
+    {
+        public const string Chip = "EmbeddedController";
+        readonly ISensorSource src; readonly List<SensorInfo> fans; readonly string path; readonly double lookSeconds;
+        readonly bool pumpOnChip, needed;
+        readonly HashSet<string> seen = new HashSet<string>();
+        double lookFrom, lookUntil; bool looking; string answer; DateTime? answeredAt, firstAt; string lastLog;
+
+        // null when this board has nothing to ask about.
+        public static BoardFans For(ISensorSource src, SensorInfo pump, SensorInfo cpuTemp, double now, double lookSeconds)
+        {
+            if (!src.Sensors.Any(x => x.HardwareType == Chip)) return null;
+            if (src.Board == null || !src.Board.StartsWith("ASUS", StringComparison.OrdinalIgnoreCase)) return null;
+            return new BoardFans(src, pump, cpuTemp, now, lookSeconds);
+        }
+        BoardFans(ISensorSource src, SensorInfo pump, SensorInfo cpuTemp, double now, double lookSeconds)
+        {
+            this.src = src; this.lookSeconds = lookSeconds;
+            path = Path.Combine(Paths.Root, "board-fans.json");
+            fans = src.Sensors.Where(x => x.HardwareType == Chip && x.Type == "Fan").ToList();
+            pumpOnChip = pump != null && pump.HardwareType == Chip;
+            needed = pumpOnChip || (cpuTemp != null && cpuTemp.HardwareType == Chip);
+            var d = Json.ReadFile(path, 4096);
+            if (d != null) { answer = Known(Json.Str(d, "answer")); answeredAt = Json.Date(d, "at"); firstAt = Json.Date(d, "firstAt") ?? answeredAt; }
+            Look(now);
+        }
+        static string Known(string a) { return a == "move" || a == "hide" || a == "keep" ? a : null; }
+        // Built into the board: nothing to unplug. The rest are headers.
+        static bool Fixed(SensorInfo f) { return f.Name.IndexOf("chipset", StringComparison.OrdinalIgnoreCase) >= 0 || f.Name.IndexOf("VRM", StringComparison.OrdinalIgnoreCase) >= 0; }
+        bool Hidden { get { return answer == "hide" && !needed; } }
+
+        void Look(double now)
+        {
+            looking = !Hidden && fans.Count > 0;
+            seen.Clear();
+            lookFrom = now + Math.Min(5, lookSeconds / 3);   // right after a wake the readings can still be the ones from before
+            lookUntil = now + lookSeconds;
+            src.ReadController = looking || needed;
+            if (!looking) Say(Hidden ? "fans on the second sensor chip are hidden (your choice)." : "no fans on the second sensor chip.");
+        }
+        public void Woke(double now) { Look(now); }
+
+        // Once per check, right after the sensors were read.
+        public void Update(double now, DateTime wall)
+        {
+            TakeAnswer(wall);
+            if (!src.ReadController) return;
+            if (looking && now < lookFrom) return;
+            foreach (var f in fans) { double? v = f.Read(); if (v.HasValue && v.Value > 0) seen.Add(f.Id); }
+            if (!looking || now < lookUntil) return;
+            looking = false;
+            if (answer == "move" && !pumpOnChip && !fans.Any(f => !Fixed(f) && seen.Contains(f.Id)))
+            {
+                Save(null, wall);   // moved (or unplugged): done. Built-in fans still spinning get their own question.
+                Log.Write("Board fans: the plug on the second sensor chip was moved.");
+            }
+            if (seen.Count == 0 && answer != "keep" && !needed)
+            {
+                src.ReadController = false;
+                Say("nothing is spinning on the second sensor chip, so LoopMedic doesn't read it.");
+            }
+            else Say("reading the second sensor chip: " + string.Join(", ", fans.Where(f => seen.Contains(f.Id)).Select(f => f.Name)) +
+                     (needed ? " (your " + (pumpOnChip ? "pump" : "CPU") + " sensor is on it)" : "") + ".");
+        }
+        void Say(string what) { string t = "Board fans (" + src.Board + "): " + what; if (t != lastLog) { lastLog = t; Log.Write(t); } }
+
+        // The tray's answer (control\board-fans.json). Anyone signed in can write there, so only three words count,
+        // each request once, never one dated ahead - and the worst it can do is hide a fan that protects nothing.
+        void TakeAnswer(DateTime wall)
+        {
+            var d = Control.ReadDoc("board-fans.json");
+            if (d == null) return;
+            string a = Known(Json.Str(d, "answer")); DateTime? at = Json.Date(d, "at");
+            if (a == null || !at.HasValue || (at.Value - wall).TotalSeconds > 5) return;
+            if (answeredAt.HasValue && at.Value <= answeredAt.Value) return;
+            if (a == "hide" && needed) return;
+            Save(a, at.Value);
+            Log.Write("Board fans: answer from the tray - " + (a == "move" ? "the plug will be moved." : a == "hide" ? "hide them." : "leave them as they are."));
+            if (Hidden) { looking = false; src.ReadController = false; }
+        }
+        void Save(string a, DateTime at)
+        {
+            if (a != "move" || answer != "move") firstAt = at;   // "I'll move it" again after the reminder isn't a new promise
+            answer = a; answeredAt = at;
+            try { Json.WriteAtomic(path, new Dictionary<string, object> { { "answer", a }, { "at", Json.Iso(at) }, { "firstAt", Json.Iso(firstAt.Value) } }); }
+            catch (Exception e) { Log.Write("Couldn't save board-fans.json (" + e.Message + ") - protection is not affected."); }
+        }
+
+        public bool Shows(SensorInfo f) { return f.HardwareType != Chip || src.ReadController; }
+
+        // For the tray: null = nothing to ask. "answer":"move" = it may remind them, once, after their next sign-in.
+        public Dictionary<string, object> ForStatus()
+        {
+            if (looking || !src.ReadController || seen.Count == 0 || answer == "hide" || answer == "keep") return null;
+            if (needed && !pumpOnChip) return null;   // the CPU sensor is on the chip: no answer would change anything
+            var on = fans.Where(f => seen.Contains(f.Id)).ToList();
+            bool canMove = on.Any(f => !Fixed(f));
+            if (answer == "move" && !canMove) return null;
+            return new Dictionary<string, object> {
+                { "board", src.Board }, { "fans", on.Where(f => !Fixed(f)).Select(f => f.Name).ToArray() },
+                { "builtIn", on.Where(Fixed).Select(f => f.Name).ToArray() },
+                { "canMove", canMove }, { "pump", pumpOnChip }, { "answer", answer }, { "since", answer != null && firstAt.HasValue ? Json.Iso(firstAt.Value) : null } };
+        }
+    }
+
     // ------------------------------------------------------------------ dead case fan + zero-RPM learning (warning only)
     class FanWatch
     {
@@ -2217,8 +2327,6 @@ namespace LoopMedic
             SensorInfo cpuTemp = tempId.Length > 0 ? src.Sensors.FirstOrDefault(s => s.Id == tempId) : null;
             if (cpuTemp == null) cpuTemp = src.Sensors.FirstOrDefault(s => s.Type == "Temperature" && s.HardwareType == "Cpu" && Regex.IsMatch(s.Name, "Tctl|Tdie"));
             if (cpuTemp == null) cpuTemp = src.Sensors.FirstOrDefault(s => s.Type == "Temperature" && s.HardwareType == "Cpu" && s.Name.Contains("Package"));
-            var realSensors = src as LhmSensors;
-            if (realSensors != null) realSensors.SkipUnusedController(pump, cpuTemp);
             string cpuNow = cpuTemp != null ? cpuTemp.HardwareName : "";
             if (cpuTemp == null)
             {
@@ -2485,6 +2593,7 @@ namespace LoopMedic
             if (health != null) health.Analyze(Clock.Now);
             double lastWakeMono = started;
             double lastReadProblemLog = double.NegativeInfinity; string lastReadProblem = null;
+            var boardFans = BoardFans.For(src, pump, cpuTemp, started, o.BoardLookSeconds);
             // NOT PROTECTING while running: nothing at all is being read (pump and CPU temperature both not
             // responding for 30 s). "Protecting again" waits until protection has been fine for NpClearSeconds,
             // so a crash/restart loop can't send "NOT PROTECTING" / "Protecting again" back and forth.
@@ -2545,6 +2654,7 @@ namespace LoopMedic
                         pumpBadSince = null; hotSince = null; neverSpunSince = null;
                         pumpNullSince = null; tempNullSince = null; pumpSlowSince = null;
                         wakeGraceUntil = now + WakeGraceSeconds;
+                        if (boardFans != null) boardFans.Woke(now);
                     }
                     else
                     {
@@ -3057,9 +3167,15 @@ namespace LoopMedic
                 if (trip != null) state = "TRIPPED";
                 Trip shown = trip ?? test;
                 double testIn = Math.Max(0, Math.Ceiling(TestEverySeconds - (now - lastTestStartMono)));
+                if (boardFans != null)
+                {
+                    try { boardFans.Update(now, wall); }
+                    catch (Exception e) { Log.Write("Board fans: " + e.Message + " - not asking about them. Protection is not affected."); src.ReadController = true; boardFans = null; }
+                }
                 var fans = new List<object>();
                 foreach (var f in fanSensors)
                 {
+                    if (boardFans != null && !boardFans.Shows(f)) continue;
                     bool isPump = pump != null && f.Id == pump.Id;
                     double? fr = isPump ? rpm : f.Read();
                     var fw = !isPump ? fanWatch.Update(f.Id, f.Name, fr, temp, now, wall, opt.FanStopSeconds, opt.FanCoolStopSeconds, opt.FanHotStopSeconds, opt.FanLearnDays) : null;
@@ -3096,6 +3212,7 @@ namespace LoopMedic
                     { "checkup", latestRep != null ? new Dictionary<string, object> { { "at", Json.Str(latestRep, "at") }, { "title", Json.Str(latestRep, "title") },
                                                                                        { "good", Json.Bool(latestRep, "good") }, { "lines", latestRep["lines"] } } : null },
                     { "mail", Mail.On },
+                    { "boardFans", boardFans != null ? boardFans.ForStatus() : null },   // ASUS second sensor chip: a question for the user
                     { "earlyWarning", health != null },
                     // early warning: the tray shows it once as a Windows notification (never in the panel)
                     { "healthWarning", health != null && health.WarningText != null ? new Dictionary<string, object> { { "id", Json.Iso(health.WarnedAt.Value) }, { "text", health.WarningText } } : null },

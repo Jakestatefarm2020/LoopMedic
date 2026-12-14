@@ -159,6 +159,7 @@ function Start-LoopMedicGui {
         Air = $false; PumpId = ''; PumpName = ''; PumpRpm = 0
         CpuHw = $null; CpuTemp = $null; MaxTemp = 85; HotSec = 30; Early = $false
         Fans = @(); FanRows = @(); Installed = $false
+        Board = ''; All = @(); BoardAnswer = ''; BoardAskedFor = $null
     }
 
     # Helper to probe sensors once PawnIO + build are ready
@@ -172,6 +173,8 @@ function Start-LoopMedicGui {
         $null = Get-LhmSensors $c
         Start-Sleep -Milliseconds 900
         $all = Get-LhmSensors $c
+        $st.All = $all
+        $st.Board = [string]($c.Hardware | Where-Object { $_.HardwareType.ToString() -eq 'Motherboard' } | Select-Object -First 1).Name
         $st.CpuHw = $c.Hardware | Where-Object { $_.HardwareType.ToString() -eq 'Cpu' } | Select-Object -First 1
         $st.Fans = @($all | Where-Object { $_.SensorType.ToString() -eq 'Fan' -and $_.Hardware.HardwareType.ToString() -ne 'Cpu' } |
             Sort-Object -Property @{ Expression = { [double]$_.Value }; Descending = $true })
@@ -229,6 +232,45 @@ function Start-LoopMedicGui {
             } else { '' })
         }
         return $d
+    }
+
+    # ASUS: something spinning on the board's second sensor chip? The same question the tray would ask, in a window of
+    # its own after the pump is picked. Returns the answer ('' = closed without one, so the tray asks later).
+    function Show-BoardFanAsk($ask) {
+        $d = New-Object Windows.Forms.Form
+        $d.Text = 'LoopMedic Setup'; $d.FormBorderStyle = 'FixedDialog'; $d.MaximizeBox = $false; $d.MinimizeBox = $false
+        $d.StartPosition = 'CenterParent'; $d.BackColor = $cBg; $d.ForeColor = $cText; $d.Font = $fBody; $d.ShowInTaskbar = $false
+        if ($form.Icon) { $d.Icon = $form.Icon }
+        $d.Add_HandleCreated({ $v = 1; try { [LmSetup.Dwm]::DwmSetWindowAttribute($this.Handle, 20, [ref]$v, 4) | Out-Null } catch { } })
+        $d.Tag = ''
+        $w = 464
+        function Add-Text($t, $font, $color, $y) {
+            $l = New-Object Windows.Forms.Label; $l.Font = $font; $l.ForeColor = $color; $l.Text = $t
+            $l.MaximumSize = New-Object Drawing.Size($w, 0); $l.AutoSize = $true; $l.Location = New-Object Drawing.Point(18, $y)
+            $d.Controls.Add($l)
+            return ($y + $l.PreferredHeight)
+        }
+        $y = (Add-Text $ask.Title $fHead $cText 16) + 8
+        $y = (Add-Text $ask.Text $fBody $cText $y) + 8
+        if ($ask.More) { $y = (Add-Text $ask.More $fSub $cDim $y) + 8 }
+        $y += 8
+        $n = $ask.Choices.Count; $bw = [int](($w - 8 * ($n - 1)) / $n)
+        for ($i = 0; $i -lt $n; $i++) {
+            $b = New-Btn $ask.Choices[$i][1] (18 + $i * ($bw + 8)) $bw $false
+            $b.Top = $y; $b.Tag = $ask.Choices[$i][0]
+            $b.Add_Click({ $f = $this.FindForm(); $f.Tag = $this.Tag; $f.Close() })
+            $d.Controls.Add($b)
+        }
+        $d.ClientSize = New-Object Drawing.Size(500, ($y + 46))
+        [void]$d.ShowDialog($form)
+        $answer = [string]$d.Tag
+        $d.Dispose()
+        if ($answer -eq 'move') {
+            $i = 0
+            $steps = ($ask.Steps | ForEach-Object { $i++; "$i. $_" }) -join "`n`n"
+            [void][Windows.Forms.MessageBox]::Show($form, "When setup is done:`n`n$steps", 'LoopMedic Setup', 'OK', 'Information')
+        }
+        return $answer
     }
 
     function Show-Page([int]$n) {
@@ -449,6 +491,12 @@ function Start-LoopMedicGui {
                 if ($st.Air -and $v -le 150) { $ui.lblFanWarn.Text = 'That fan reads 0 rpm - pick a spinning CPU fan or check temperature-only.'; return }
                 $st.PumpId = $f.Identifier.ToString(); $st.PumpName = $f.Name; $st.PumpRpm = $v
             }
+            if ($st.BoardAskedFor -ne "pump:$($st.PumpId)") {   # not again after Back, unless another pump was picked
+                $st.BoardAnswer = ''
+                $ask = Get-BoardFanAsk $st.Board $st.All $st.PumpId $(if ($st.CpuTemp) { $st.CpuTemp.Identifier.ToString() })
+                if ($ask) { $st.BoardAnswer = Show-BoardFanAsk $ask }
+                $st.BoardAskedFor = "pump:$($st.PumpId)"
+            }
             Show-Page 4; return
         }
         if ($st.Page -eq 4) {
@@ -490,6 +538,7 @@ function Start-LoopMedicGui {
             if ($st.HotSec -gt 0) { $cfg | Add-Member -NotePropertyName CpuHotSeconds -NotePropertyValue $st.HotSec -Force }
             $cfg | Add-Member -NotePropertyName CpuName -NotePropertyValue ([string]$st.CpuHw.Name) -Force
             $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding UTF8
+            Save-BoardFanAnswer $cfgOutDir $st.BoardAnswer
 
             $ui.p6Log.AppendText("Running safe dry-run test...`r`n")
             [Windows.Forms.Application]::DoEvents()

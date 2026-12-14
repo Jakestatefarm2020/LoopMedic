@@ -1,5 +1,6 @@
 # your own settings and local data from runs - never commit
 windows/config.json
+board-fans.json
 loopmedic.log
 loopmedic.log.old
 pumpguard.log

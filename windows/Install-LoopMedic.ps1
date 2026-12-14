@@ -263,6 +263,14 @@ try {
 '@ | Set-Content $mailDest -Encoding UTF8
     }
 
+    # ---- board-fans.json: setup's answer about fans on an ASUS board's second sensor chip. Updates don't have one,
+    #      so they keep what was chosen before.
+    $boardNew = Join-Path $Src 'board-fans.json'
+    if (Test-Path -LiteralPath $boardNew) {
+        Copy-Item -LiteralPath $boardNew (Join-Path $Dest 'board-fans.json') -Force
+        Remove-Item -LiteralPath $boardNew -Force -ErrorAction SilentlyContinue
+    }
+
     # control\ is the one folder users may write: the tray app drops pause/test/cancel requests here.
     # The watchdog only ever reads dates out of these files.
     # Users: list the folder and create files in it, and change/delete the files inside - but not delete, rename or

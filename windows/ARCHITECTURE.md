@@ -73,10 +73,22 @@ says once that it needs a sign-out.
 | `checkup-period.json`, `checkups.json` | worker | monthly checkup: running totals for this period, and the saved reports |
 | `not-protecting-mail.json`, `last-error.json` | worker | "NOT PROTECTING" email sent this boot; the last start-up error (logged once an hour) |
 | `mail.json` | installer (template), you, worker (encrypts the password) | email alert settings; SYSTEM + Administrators only |
+| `board-fans.json` | installer (setup's answer), worker (the tray's answer) | ASUS second sensor chip: move / hide / keep, and when |
 | `control\` (Users: create files, change/delete those files; not the folder itself) | tray only - the worker never writes here | `pause.json` (until), `test.json` (requested), `cancel.json` (at + tripId), `poweroff.json` (at + tripId), `tray.json` (at + version), `health-reset.json` (at), `mail-test.json` (at) |
 
-The worker reads only **dates**, the trip ID and the tray's version (plain x.y.z) from `control\` files and
-ignores everything else in them. Its own "power off now" for the helper (hotter, faster) goes in `poweroff-now.json` in the admin-only install folder: SYSTEM never writes into a folder users can change, so that write can't be redirected through a link.
+The worker reads only **dates**, the trip ID, the tray's version (plain x.y.z), a muted fan's ID (must be one of this
+PC's case fans) and the answer in `board-fans.json` (one of three words) from `control\` files and ignores everything
+else in them. Its own "power off now" for the helper (hotter, faster) goes in `poweroff-now.json` in the admin-only install folder: SYSTEM never writes into a folder users can change, so that write can't be redirected through a link.
+
+## Fans on an ASUS board's second sensor chip (`BoardFans`)
+
+LibreHardwareMonitor reads the embedded controller of many ASUS boards: the CPU_OPT header and the built-in chipset
+and VRM fans. Windows uses that chip too, and reading it every 2 s can make some PCs stutter. After every start and
+wake the worker looks at it for 30 s. Nothing spinning: logged, and the chip isn't read again until the next start.
+Something spinning: it stays read, and `status.json` carries `boardFans` (board, fans, pump, answer). The tray then
+warns at most twice, at two different sign-ins; clicking opens the window with the choices. "I'll move it" gets one
+reminder if the fan is still there at a later sign-in. "Hide" stops the reading. If the pump or CPU sensor is on the
+chip it is always read, whatever the answer. Other makes are read as always and never asked.
 
 ## Decision rules (every 2 s)
 

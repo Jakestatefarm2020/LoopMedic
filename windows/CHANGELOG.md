@@ -11,9 +11,12 @@ Other monitoring programs can no longer leave LoopMedic looking at an old readin
   LoopMedic only mentioned it after 30 minutes. A reading that has been blocked for 10 seconds now counts as
   unknown, and about 30 seconds later LoopMedic warns you and says why. A pump that had already stopped, or a CPU
   that was already too hot, still powers the PC off.
-- **No more reading a chip that can cause stutter.** Some ASUS boards have a second sensor chip, the embedded
-  controller, and reading it every 2 seconds can make the whole PC stutter. LoopMedic now reads it only when your
-  pump or CPU sensor is on it. Extra fans on that chip no longer show in the panel.
+- **Asks about a sensor chip that can cause stutter (ASUS boards).** Many ASUS boards have a second sensor chip for
+  the CPU_OPT header and the fans built into the board. Checking it every 2 seconds can make the whole PC stutter on
+  some of them. If nothing is spinning there, LoopMedic now leaves the chip alone. If something is, it tells you
+  once or twice and you choose: move the plug to another header, hide the fan, or leave it alone. Nothing changes
+  until you answer, and a pump on that chip is always checked. New installs are asked during setup; to change your
+  answer later, run Install.bat again. Tested with a made-up ASUS board only - reports from real ones are welcome.
 
 ## 2.5.3 — 2026-12-14
 

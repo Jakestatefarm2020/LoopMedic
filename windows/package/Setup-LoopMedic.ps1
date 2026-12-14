@@ -38,6 +38,51 @@ function Read-YesNo([string]$q) {
         if ($a -eq 'N') { return $false }
     }
 }
+# ASUS boards with a second sensor chip (why: the BoardFans class in src\LoopMedic.cs). Is something spinning on it?
+# Returns what to ask, or nothing. Both setups use this; the tray's BoardFanAsk says the same words (a test compares them).
+function Get-BoardFanAsk([string]$Board, $Sensors, [string]$PumpId, [string]$CpuTempId) {
+    if ($Board -notmatch '^ASUS') { return }
+    $chip = @($Sensors | Where-Object { $_.Hardware.HardwareType.ToString() -eq 'EmbeddedController' })
+    if ($CpuTempId -and ($chip | Where-Object { $_.Identifier.ToString() -eq $CpuTempId })) { return }   # always needed
+    $on = @($chip | Where-Object { $_.SensorType.ToString() -eq 'Fan' -and [double]$_.Value -gt 0 })
+    if ($on.Count -eq 0) { return }
+    function Join-Names($l) { $l = @($l); if ($l.Count -lt 2) { "$l" } else { ($l[0..($l.Count - 2)] -join ', ') + ' and ' + $l[-1] } }
+    $own = @($on | Where-Object { $_.Name -match 'chipset|VRM' })
+    $plug = @($on | Where-Object { $_.Name -notmatch 'chipset|VRM' })
+    $header = Join-Names @($plug | ForEach-Object { if ($_.Name -eq 'CPU Optional Fan') { 'CPU_OPT' } else { $_.Name } })
+    $ownText = Join-Names @($own | ForEach-Object { $_.Name -creplace 'Fan', 'fan' -creplace 'Chipset', 'chipset' -creplace 'Heat Sink', 'heatsink' })
+    $many = $on.Count -gt 1
+    $isPump = [bool]($PumpId -and ($chip | Where-Object { $_.Identifier.ToString() -eq $PumpId }))
+    $what = if ($isPump) { 'Your pump' } else { 'A fan' }
+    $text = if ($plug.Count -gt 0) {
+        "$what is plugged into $header. Checking this header can cause stutter on some ASUS boards. If you notice stutter, move the plug to another header."
+    } else {
+        "Checking your board's built-in $ownText can cause stutter on some ASUS boards. If you notice stutter, hide $(if ($many) { 'them' } else { 'it' }): " +
+        "LoopMedic stops checking, and the $(if ($many) { 'fans keep' } else { 'fan keeps' }) working as before."
+    }
+    $more = if ($isPump) { "LoopMedic needs this reading to protect your PC, so it can't be hidden." }
+            elseif ($plug.Count -gt 0 -and $own.Count -gt 0) { "Hiding also covers the built-in $ownText, which $(if ($own.Count -gt 1) { 'are' } else { 'is' }) checked the same way." }
+            else { '' }
+    $steps = if ($isPump) {
+        "Shut the PC down first. Unplugging the pump while it's on makes LoopMedic power the PC off.",
+        'Move the plug to another header. AIO_PUMP is best if you have it. The pump must run at full speed there.',
+        'Start the PC and run Install.bat again right away. Until then LoopMedic still watches the old header.'
+    } else {
+        'Shut the PC down.',
+        "Move the plug from $header to another fan header, such as CHA_FAN.",
+        'Start the PC. LoopMedic notices by itself and stops checking the old header.'
+    }
+    $choices = @()
+    if ($plug.Count -gt 0) { $choices += , @('move', "I'll move it") }
+    if (-not $isPump) { $choices += , @('hide', $(if ($many) { 'Hide these fans' } else { 'Hide this fan' })) }
+    $choices += , @('keep', 'Leave it alone')
+    return [pscustomobject]@{ Title = "$Board detected"; Text = $text; More = $more; Steps = $steps; Choices = $choices }
+}
+# The answer goes next to the installer, which takes it along (like mail.json). No answer = the tray asks later.
+function Save-BoardFanAnswer([string]$Folder, [string]$Answer) {
+    $now = (Get-Date).ToString('o')
+    [ordered]@{ answer = $(if ($Answer) { $Answer } else { $null }); at = $now; firstAt = $now } | ConvertTo-Json | Set-Content (Join-Path $Folder 'board-fans.json') -Encoding UTF8
+}
 function Get-PawnIO { Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO' -ErrorAction SilentlyContinue }
 
 # GitHub's green "Code > Download ZIP" button gives the source code without the sensor library (it isn't kept in git).
@@ -147,7 +192,7 @@ try {
         $fdoc = Get-Content $FakeSensors -Raw | ConvertFrom-Json
         $c = [pscustomobject]@{
             Hardware = @(
-                [pscustomobject]@{ HardwareType = 'Motherboard'; Name = 'Test Motherboard' },
+                [pscustomobject]@{ HardwareType = 'Motherboard'; Name = $(if ($fdoc.boardName) { [string]$fdoc.boardName } else { 'Test Motherboard' }) },
                 [pscustomobject]@{ HardwareType = 'Cpu'; Name = [string]$fdoc.cpuName }
             )
         }
@@ -339,6 +384,24 @@ try {
         }
     }
 
+    # ASUS: something spinning on the board's second sensor chip? Same question as the tray would ask.
+    $boardAnswer = ''
+    $ask = Get-BoardFanAsk $board.Name $all $(if ($pump) { $pump.Identifier.ToString() }) $(if ($cpuTemp) { $cpuTemp.Identifier.ToString() })
+    if ($ask) {
+        Write-Host ''
+        Write-Host $ask.Title -ForegroundColor Yellow
+        Write-Host $ask.Text
+        if ($ask.More) { Write-Host $ask.More -ForegroundColor DarkGray }
+        for ($i = 0; $i -lt $ask.Choices.Count; $i++) { Write-Host "   $($i + 1). $($ask.Choices[$i][1])" }
+        $n = 0
+        while (-not ([int]::TryParse((Read-Host 'Number').Trim(), [ref]$n) -and $n -ge 1 -and $n -le $ask.Choices.Count)) { }
+        $boardAnswer = $ask.Choices[$n - 1][0]
+        if ($boardAnswer -eq 'move') {
+            Write-Host 'When setup is done:' -ForegroundColor White
+            for ($i = 0; $i -lt $ask.Steps.Count; $i++) { Write-Host "   $($i + 1). $($ask.Steps[$i])" }
+        }
+    }
+
     # ---------------------------------------------------------------- 4
     Show-Step '4/6  CPU temperature limit'
     # The same table the watchdog uses (cpu-limits.json): trip = max temp - 5 C, or the max itself held
@@ -428,6 +491,7 @@ try {
     # remembered so LoopMedic notices a CPU swap (a new CPU needs its own limit)
     $cfg | Add-Member -NotePropertyName CpuName -NotePropertyValue ([string]$cpuHw.Name) -Force
     $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding UTF8
+    Save-BoardFanAnswer $here $boardAnswer
     Write-Host ''
     Write-Host "Saved: $what = $(if ($pump) { "$($pump.Name) [$($cfg.PumpSensorId)]" } else { 'none (temperature only)' }), CPU limit = $(if ($maxTemp -gt 0) { "$maxTemp C" } else { 'none' })" -ForegroundColor Green
 
@@ -494,7 +558,7 @@ try {
     Write-Host ''
     Write-Host "That's all the questions." -ForegroundColor White
     if (-not (Read-YesNo 'Run the safe test and install LoopMedic (and its tray icon) so it runs at every startup?')) {
-        Remove-Item (Join-Path $here 'mail.json') -Force -ErrorAction SilentlyContinue
+        Remove-Item (Join-Path $here 'mail.json'), (Join-Path $here 'board-fans.json') -Force -ErrorAction SilentlyContinue
         Write-Host 'Not installed. Run Install.bat again whenever you are ready.'
         Exit-Setup 0
     }

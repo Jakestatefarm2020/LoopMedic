@@ -81,7 +81,7 @@ static class SensorLockCheck
         ((System.Collections.IList)typeof(Computer).GetField("_groups", All).GetValue(computer)).Add(group);
         var src = (LoopMedic.LhmSensors)FormatterServices.GetUninitializedObject(typeof(LoopMedic.LhmSensors));
         Set(src, "computer", computer); Set(src, "sensors", new List<LoopMedic.SensorInfo>());
-        Set(src, "failed", new HashSet<IHardware>()); Set(src, "skipped", new HashSet<IHardware>());
+        Set(src, "failed", new HashSet<IHardware>());
         Set(src, "boardLock", LoopMedic.SharedLock.Open(lockName));
         var add = typeof(LoopMedic.LhmSensors).GetMethod("Add", All);
         src.Update(); add.Invoke(src, new object[] { board.Hw }); add.Invoke(src, new object[] { ec.Hw });
@@ -102,12 +102,13 @@ static class SensorLockCheck
         h.LetGo(); src.Update();
         Check(pump.Read() == 0 && pump.Lock.BusyFor == 0, "lock free again: the stopped pump is seen at the next read");
 
-        int before = ec.Reads;
-        src.SkipUnusedController(pump, ecFan); src.Update();
-        Check(ec.Reads == before + 1 && src.Sensors.Contains(ecFan), "a controller that has the pump sensor keeps being read");
-        src.SkipUnusedController(pump, null); before = ec.Reads; int b0 = board.Reads; src.Update();
-        Check(ec.Reads == before && !src.Sensors.Contains(ecFan), "a controller nobody needs isn't read again");
-        Check(board.Reads == b0 + 1 && src.Sensors.Contains(pump), "the motherboard chip still is");
+        src.ReadController = true; int before = ec.Reads; src.Update();
+        Check(ec.Reads == before + 1 && src.Sensors.Contains(ecFan), "the board's second sensor chip is read while it's wanted");
+        src.ReadController = false; before = ec.Reads; int b0 = board.Reads; src.Update(); src.Update();
+        Check(ec.Reads == before, "switched off: the chip isn't touched at all");
+        Check(board.Reads == b0 + 2 && pump.Read() == 0, "the motherboard chip still is");
+        src.ReadController = true; src.Update();
+        Check(ec.Reads == before + 1, "switched on again: read again");
         Check(LoopMedic.SharedLock.Open(lockName + "-nope") == null, "a lock that doesn't exist is simply not used");
         return failed;
     }
