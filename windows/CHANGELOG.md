@@ -2,7 +2,7 @@
 
 LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers and rules.
 
-## 2.5.3 — unreleased
+## 2.5.3 — 2026-12-14
 
 Security fixes, found in a review of our own code. No known abuse. Protection itself is unchanged.
 
