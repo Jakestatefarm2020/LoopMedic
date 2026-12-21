@@ -2,7 +2,7 @@
 
 LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers and rules.
 
-## 2.5.5 — unreleased
+## 2.5.5 — 2026-12-21
 
 Richer pre-crash telemetry and disk health snapshots for troubleshooting, with no changes to the trip rules.
 

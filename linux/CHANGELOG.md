@@ -2,7 +2,7 @@
 
 LoopMedic for Linux. The Windows version (../windows) keeps the same version numbers and rules.
 
-## 2.5.5 — unreleased
+## 2.5.5 — 2026-12-21
 
 Same version as Windows 2.5.5. Windows adds extra pre-crash voltage/memory metrics and background disk SMART / WHEA snapshots for troubleshooting.
 
