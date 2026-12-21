@@ -35,7 +35,7 @@ using System.Web.Script.Serialization;
 [assembly: AssemblyDescription("LoopMedic watchdog - powers the PC off if the AIO pump stops or the CPU overheats")]
 [assembly: AssemblyCompany("Jake")]
 [assembly: AssemblyCopyright("(c) 2026 Jake")]
-[assembly: AssemblyVersion("2.5.4.0")]
+[assembly: AssemblyVersion("2.5.5.0")]
 
 namespace LoopMedic
 {
@@ -122,7 +122,7 @@ namespace LoopMedic
 
     static class Program
     {
-        public const string Version = "2.5.4";
+        public const string Version = "2.5.5";
         public static Options Opt;
 
         static int Main(string[] args)
@@ -149,7 +149,7 @@ namespace LoopMedic
 
     static class Paths
     {
-        public static string Root, Log, Status, Control, Config, CpuLimits, SelfTest, LastPowerOff, Exe;
+        public static string Root, Log, Status, Control, Config, CpuLimits, SelfTest, LastPowerOff, Diagnostics, Exe;
         public static void Init(string root)
         {
             Root = root;
@@ -160,6 +160,7 @@ namespace LoopMedic
             CpuLimits = Path.Combine(root, "cpu-limits.json");
             SelfTest = Path.Combine(root, "selftest.json");
             LastPowerOff = Path.Combine(root, "last-poweroff.json");
+            Diagnostics = Path.Combine(root, "diagnostics.json");
             Exe = Assembly.GetExecutingAssembly().Location;
         }
     }
@@ -1373,6 +1374,8 @@ namespace LoopMedic
         readonly string bootId;
         readonly Dictionary<string, object> info;
         readonly List<double?[]> samples = new List<double?[]>();
+        readonly List<double?[]> metrics = new List<double?[]>();
+        Dictionary<string, object> metricsSummary;
         readonly int keep;
         Dictionary<string, object> trip;
         readonly object gate = new object(), io = new object();
@@ -1420,6 +1423,14 @@ namespace LoopMedic
                         if (row != null) samples.Add(row);
                     }
                 if (samples.Count > keep) samples.RemoveRange(0, samples.Count - keep);
+                object marr;
+                if (old.TryGetValue("metrics", out marr) && marr is object[])
+                    foreach (object m in (object[])marr)
+                    {
+                        var mrow = RowN(m, 6);
+                        if (mrow != null) metrics.Add(mrow);
+                    }
+                if (metrics.Count > keep) metrics.RemoveRange(0, metrics.Count - keep);
                 ResumedAt = Json.Date(old, "savedAt");
                 old = null;
             }
@@ -1441,11 +1452,24 @@ namespace LoopMedic
             if (samples.Count > keep) samples.RemoveAt(0);
         }
 
+        public void AddMetrics(double? vcore, double? v12, double? v5, double? v33, double? ramPct, Dictionary<string, object> summary)
+        {
+            metrics.Add(new double?[] { Math.Round(BootClock(), 1), R(vcore, 3), R(v12, 3), R(v5, 3), R(v33, 3), R(ramPct, 0) });
+            if (metrics.Count > keep) metrics.RemoveAt(0);
+            metricsSummary = summary;
+        }
+
         Dictionary<string, object> Doc(bool clean)
         {
             var d = new Dictionary<string, object>(info);
             d["v"] = FormatVersion; d["version"] = Program.Version; d["bootId"] = bootId; d["savedAt"] = Json.Iso(Clock.Now);
             d["savedT"] = Math.Round(BootClock(), 1); d["trip"] = trip; d["cleanStop"] = clean; d["samples"] = samples.ToArray();
+            if (metrics.Count > 0)
+            {
+                d["metricsCols"] = new[] { "t", "vcore", "v12", "v5", "v33", "ramPct" };
+                d["metrics"] = metrics.ToArray();
+            }
+            if (metricsSummary != null) d["metricsSummary"] = metricsSummary;
             return d;
         }
 
@@ -1537,12 +1561,13 @@ namespace LoopMedic
         }
 
         // ---- after the restart: how did the previous boot end?
-        static double?[] Row(object s)
+        static double?[] Row(object s) { return RowN(s, 4); }
+        static double?[] RowN(object s, int n)
         {
             var a = s as object[];
-            if (a == null || a.Length != 4 || a[0] == null) return null;
-            var row = new double?[4];
-            try { for (int i = 0; i < 4; i++) row[i] = a[i] == null ? (double?)null : Convert.ToDouble(a[i], CultureInfo.InvariantCulture); }
+            if (a == null || a.Length != n || a[0] == null) return null;
+            var row = new double?[n];
+            try { for (int i = 0; i < n; i++) row[i] = a[i] == null ? (double?)null : Convert.ToDouble(a[i], CultureInfo.InvariantCulture); }
             catch { return null; }
             return row;
         }
@@ -1670,8 +1695,8 @@ namespace LoopMedic
             return list;
         }
         // The event numbers, from Windows' own list of what this logger writes.
-        static readonly int[] FatalIds = { 1, 16, 18, 20, 22, 24, 26, 29, 40, 42, 44, 46, 48 }, CorrectedIds = { 2, 17, 19, 21, 23, 25, 27, 28, 41, 43, 45, 47, 49 };
-        static string Where(int id)
+        public static readonly int[] FatalIds = { 1, 16, 18, 20, 22, 24, 26, 29, 40, 42, 44, 46, 48 }, CorrectedIds = { 2, 17, 19, 21, 23, 25, 27, 28, 41, 43, 45, 47, 49 };
+        public static string Where(int id)
         {
             if (id >= 18 && id <= 21 || id == 28 || id == 29) return ", reported by the processor";
             if (id == 22 || id == 23 || id >= 46 && id <= 49) return " in the memory (RAM)";
@@ -1764,6 +1789,273 @@ namespace LoopMedic
                 if (lastOk) keep.Add(ln);
             }
             return keep.Skip(Math.Max(0, keep.Count - n)).ToArray();
+        }
+    }
+
+    // ------------------------------------------------------------------ troubleshooting telemetry & disk health (2.5.5)
+    // Extra diagnostics for crash/stability analysis without touching the 2s safety rules:
+    //   - motherboard voltage rails (Vcore, +12V, +5V, +3.3V) & physical RAM % logged alongside flight.json
+    //   - slow-polled diagnostics.json (every 5 min on a background thread): RAM, voltage min/max, WHEA counts since boot,
+    //     and SMART/NVMe disk health via DiskInfoToolkit.dll (already shipped in lhm\). Never blocks the 2s loop.
+    class SystemTelemetry
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        struct MEMORYSTATUSEX
+        {
+            public uint dwLength, dwMemoryLoad;
+            public ulong ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile, ullTotalVirtual, ullAvailVirtual, ullAvailExtendedVirtual;
+        }
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
+        readonly string diagPath, bootId;
+        readonly bool fakeMode;
+        readonly object fakeDisks;
+        readonly SensorInfo sVcore, s12, s5, s33;
+        double? vcoreMin, vcoreMax, v12Min, v12Max, v5Min, v5Max, v33Min, v33Max, ramMax;
+        double? lastVcore, last12, last5, last33, lastRam;
+        long totalMb, availMb;
+        double lastDiagMono = double.NegativeInfinity;
+        volatile bool diagBusy;
+        List<Dictionary<string, object>> cachedDisks = new List<Dictionary<string, object>>();
+        readonly object diskGate = new object();
+
+        public SystemTelemetry(ISensorSource src, string diagPath, string bootId, bool fakeMode, object fakeDisks)
+        {
+            this.diagPath = diagPath;
+            this.bootId = bootId ?? "";
+            this.fakeMode = fakeMode;
+            this.fakeDisks = fakeDisks;
+            var volts = src.Sensors.Where(x => x.Type == "Voltage" && x.HardwareType != BoardFans.Chip).ToList();
+            sVcore = Pick(volts, new[] { "vcore", "cpu vcore" }, new[] { "soc", "vdd" });
+            s12 = Pick(volts, new[] { "+12v", "12v" }, new[] { "standby", "sb" });
+            s5 = Pick(volts, new[] { "+5v", "5v" }, new[] { "5vsb", "standby", "sb" });
+            s33 = Pick(volts, new[] { "+3.3v", "3.3v", "3vcc" }, new[] { "3vsb", "vbat", "standby", "sb" });
+        }
+
+        static SensorInfo Pick(List<SensorInfo> list, string[] want, string[] avoid)
+        {
+            foreach (string w in want)
+            {
+                var hit = list.FirstOrDefault(x =>
+                {
+                    string n = (x.Name ?? "").ToLowerInvariant();
+                    return n.Contains(w) && !avoid.Any(a => n.Contains(a));
+                });
+                if (hit != null) return hit;
+            }
+            return null;
+        }
+
+        static void Track(double? v, ref double? min, ref double? max, ref double? last)
+        {
+            if (!v.HasValue) return;
+            last = v;
+            if (!min.HasValue || v.Value < min.Value) min = v;
+            if (!max.HasValue || v.Value > max.Value) max = v;
+        }
+
+        public void Sample(Recorder recorder)
+        {
+            double? vc = sVcore != null ? sVcore.Read() : null;
+            double? v12 = s12 != null ? s12.Read() : null;
+            double? v5 = s5 != null ? s5.Read() : null;
+            double? v33 = s33 != null ? s33.Read() : null;
+            Track(vc, ref vcoreMin, ref vcoreMax, ref lastVcore);
+            Track(v12, ref v12Min, ref v12Max, ref last12);
+            Track(v5, ref v5Min, ref v5Max, ref last5);
+            Track(v33, ref v33Min, ref v33Max, ref last33);
+
+            double? ramPct = ReadMemory();
+            if (ramPct.HasValue)
+            {
+                lastRam = ramPct;
+                if (!ramMax.HasValue || ramPct.Value > ramMax.Value) ramMax = ramPct;
+            }
+            recorder.AddMetrics(vc, v12, v5, v33, ramPct, Summary());
+        }
+
+        double? ReadMemory()
+        {
+            try
+            {
+                var m = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX)) };
+                if (!GlobalMemoryStatusEx(ref m)) return null;
+                totalMb = (long)(m.ullTotalPhys / (1024UL * 1024UL));
+                availMb = (long)(m.ullAvailPhys / (1024UL * 1024UL));
+                return (double)m.dwMemoryLoad;
+            }
+            catch { return null; }
+        }
+
+        public Dictionary<string, object> Summary()
+        {
+            var d = new Dictionary<string, object>();
+            if (vcoreMin.HasValue) { d["vcoreMin"] = vcoreMin.Value; d["vcoreMax"] = vcoreMax.Value; }
+            if (v12Min.HasValue) { d["v12Min"] = v12Min.Value; d["v12Max"] = v12Max.Value; }
+            if (v5Min.HasValue) { d["v5Min"] = v5Min.Value; d["v5Max"] = v5Max.Value; }
+            if (v33Min.HasValue) { d["v33Min"] = v33Min.Value; d["v33Max"] = v33Max.Value; }
+            if (ramMax.HasValue) d["ramMax"] = ramMax.Value;
+            return d;
+        }
+
+        public void Tick(double nowMono, double elapsedSinceStart)
+        {
+            if (diagBusy) return;
+            // First snapshot 10 s after start (after boot I/O settles), then every 5 min.
+            bool due = double.IsNegativeInfinity(lastDiagMono) ? elapsedSinceStart >= 10 : nowMono - lastDiagMono >= 300;
+            if (!due) return;
+            lastDiagMono = nowMono;
+            SaveAsync();
+        }
+
+        public void SaveAsync()
+        {
+            if (diagBusy) return;
+            diagBusy = true;
+            var voltsSnap = new Dictionary<string, object>
+            {
+                { "current", new Dictionary<string, object> { { "vcore", lastVcore }, { "v12", last12 }, { "v5", last5 }, { "v33", last33 } } },
+                { "min", new Dictionary<string, object> { { "vcore", vcoreMin }, { "v12", v12Min }, { "v5", v5Min }, { "v33", v33Min } } },
+                { "max", new Dictionary<string, object> { { "vcore", vcoreMax }, { "v12", v12Max }, { "v5", v5Max }, { "v33", v33Max } } }
+            };
+            var memSnap = new Dictionary<string, object> { { "usedPct", lastRam }, { "totalMb", totalMb }, { "availMb", availMb } };
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    var disks = ReadDisks();
+                    lock (diskGate) cachedDisks = disks;
+                    var whea = ReadWheaSinceBoot();
+                    var doc = new Dictionary<string, object>
+                    {
+                        { "version", Program.Version },
+                        { "savedAt", Json.Iso(Clock.Now) },
+                        { "bootId", bootId },
+                        { "uptimeS", Math.Round(Recorder.BootClock(), 1) },
+                        { "memory", memSnap },
+                        { "voltages", voltsSnap },
+                        { "whea", whea },
+                        { "disks", disks }
+                    };
+                    Json.WriteAtomic(diagPath, doc);
+                }
+                catch { }
+                finally { diagBusy = false; }
+            });
+        }
+
+        public List<Dictionary<string, object>> CachedDisks() { lock (diskGate) return new List<Dictionary<string, object>>(cachedDisks); }
+
+        Dictionary<string, object> ReadWheaSinceBoot()
+        {
+            var res = new Dictionary<string, object> { { "countSinceBoot", 0 }, { "fatalCount", 0 }, { "correctedCount", 0 }, { "recent", new List<Dictionary<string, object>>() } };
+            if (fakeMode) return res;
+            try
+            {
+                DateTime boot = Clock.Now.AddSeconds(-Recorder.BootClock());
+                var list = Recorder.ReadHardwareErrors(boot);
+                int fatal = 0, corrected = 0;
+                var recent = new List<Dictionary<string, object>>();
+                foreach (var e in list)
+                {
+                    int id = (int)(Json.Num(e, "id") ?? 0);
+                    if (Recorder.FatalIds.Contains(id)) fatal++;
+                    else if (Recorder.CorrectedIds.Contains(id)) corrected++;
+                    if (recent.Count < 20)
+                    {
+                        var item = new Dictionary<string, object>(e);
+                        string where = Recorder.Where(id).TrimStart(',', ' ');
+                        if (where.Length > 0) item["where"] = where;
+                        recent.Add(item);
+                    }
+                }
+                res["countSinceBoot"] = list.Count;
+                res["fatalCount"] = fatal;
+                res["correctedCount"] = corrected;
+                res["recent"] = recent;
+            }
+            catch { }
+            return res;
+        }
+
+        List<Dictionary<string, object>> ReadDisks()
+        {
+            var list = new List<Dictionary<string, object>>();
+            if (fakeMode)
+            {
+                if (fakeDisks is object[])
+                    foreach (object d in (object[])fakeDisks) if (d is Dictionary<string, object>) list.Add((Dictionary<string, object>)d);
+                return list;
+            }
+            try
+            {
+                string dll = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "lhm", "DiskInfoToolkit.dll");
+                if (!File.Exists(dll)) return list;
+                var asm = Assembly.LoadFrom(dll);
+                var mgr = asm.GetType("DiskInfoToolkit.StorageManager");
+                if (mgr == null) return list;
+                mgr.GetMethod("ReloadStorages", BindingFlags.Public | BindingFlags.Static).Invoke(null, null);
+                var storages = mgr.GetProperty("Storages", BindingFlags.Public | BindingFlags.Static).GetValue(null, null) as System.Collections.IEnumerable;
+                if (storages == null) return list;
+                foreach (object st in storages)
+                {
+                    var d = new Dictionary<string, object>();
+                    d["driveNumber"] = Prop(st, "DriveNumber");
+                    d["model"] = Convert.ToString(Prop(st, "Model"), CultureInfo.InvariantCulture) ?? "";
+                    d["firmware"] = Convert.ToString(Prop(st, "Firmware"), CultureInfo.InvariantCulture) ?? "";
+                    d["busType"] = Convert.ToString(Prop(st, "BusType"), CultureInfo.InvariantCulture) ?? "";
+                    d["isNvme"] = Prop(st, "IsNVMe") ?? false;
+                    d["isSsd"] = Prop(st, "IsSSD") ?? false;
+                    object sz = Prop(st, "TotalSize");
+                    if (sz != null) d["totalGb"] = Math.Round(Convert.ToDouble(sz, CultureInfo.InvariantCulture) / (1024.0 * 1024.0 * 1024.0), 1);
+                    object sm = Prop(st, "Smart");
+                    if (sm != null)
+                    {
+                        d["status"] = Convert.ToString(Prop(sm, "DiskStatus"), CultureInfo.InvariantCulture) ?? "Unknown";
+                        d["lifePct"] = Prop(sm, "Life");
+                        d["tempC"] = Prop(sm, "Temperature");
+                        d["tempWarnC"] = Prop(sm, "TemperatureWarning");
+                        d["tempCritC"] = Prop(sm, "TemperatureCritical");
+                        ulong poh = Convert.ToUInt64(Prop(sm, "MeasuredPowerOnHours") ?? 0UL, CultureInfo.InvariantCulture);
+                        if (poh == 0) poh = Convert.ToUInt64(Prop(sm, "DetectedPowerOnHours") ?? 0UL, CultureInfo.InvariantCulture);
+                        d["powerOnHours"] = poh;
+                        d["powerOnCount"] = Prop(sm, "PowerOnCount");
+                        d["hostReads"] = Prop(sm, "HostReads");
+                        d["hostWrites"] = Prop(sm, "HostWrites");
+                        var warns = new List<Dictionary<string, object>>();
+                        var attrs = Prop(sm, "SmartAttributes") as System.Collections.IEnumerable;
+                        if (attrs != null)
+                        {
+                            foreach (object a in attrs)
+                            {
+                                int aid = Convert.ToInt32(Prop(a, "ID") ?? 0, CultureInfo.InvariantCulture);
+                                ulong raw = Convert.ToUInt64(Prop(a, "RawValue") ?? 0UL, CultureInfo.InvariantCulture);
+                                int cur = Convert.ToInt32(Prop(a, "CurrentValue") ?? 0, CultureInfo.InvariantCulture);
+                                int thr = Convert.ToInt32(Prop(a, "ThresholdValue") ?? 0, CultureInfo.InvariantCulture);
+                                bool critId = aid == 0x05 || aid == 0xC5 || aid == 0xC6 || aid == 0xC7;
+                                if ((critId && raw > 0) || (cur > 0 && thr > 0 && cur <= thr))
+                                    warns.Add(new Dictionary<string, object> {
+                                        { "id", "0x" + aid.ToString("X2", CultureInfo.InvariantCulture) },
+                                        { "name", Convert.ToString(Prop(a, "Name"), CultureInfo.InvariantCulture) ?? "" },
+                                        { "raw", raw }, { "current", cur }, { "threshold", thr }
+                                    });
+                            }
+                        }
+                        if (warns.Count > 0) d["smartWarnings"] = warns;
+                    }
+                    list.Add(d);
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        static object Prop(object o, string name)
+        {
+            if (o == null) return null;
+            var p = o.GetType().GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
+            return p != null ? p.GetValue(o, null) : null;
         }
     }
 
@@ -2608,6 +2900,9 @@ namespace LoopMedic
             }
             Dictionary<string, object> latestRep = Checkup.Latest(Paths.Root);
             bool recorderErr = false;
+            object fakeDisks = null;
+            if (fakeEnv != null) fakeEnv.TryGetValue("disks", out fakeDisks);
+            var telemetry = new SystemTelemetry(src, Paths.Diagnostics, bootId, opt.FakeSensors != null, fakeDisks);
 
             // ---- state ----
             double started = Clock.Mono;
@@ -3200,6 +3495,8 @@ namespace LoopMedic
                 try
                 {
                     recorder.Add(rpm, temp, load);
+                    telemetry.Sample(recorder);
+                    telemetry.Tick(now, elapsed);
                     bool nearLimit = tempCheckOn && temp.HasValue && temp.Value >= cpuMaxTempC - 10;
                     bool slow = (pump != null || simulating) && pumpEverOk && rpm.HasValue && rpm.Value < pumpMinRpm;
                     bool trouble = trip != null || pumpBadSince.HasValue || hotSince.HasValue || neverSpunSince.HasValue || nearLimit || slow || recorder.Climb60() >= 10;
@@ -3295,7 +3592,7 @@ namespace LoopMedic
                     lastReport = reportAt.Value;
                     try
                     {
-                        var doc = new Dictionary<string, object> { { "at", Json.Iso(reportAt.Value) }, { "text", SensorReport(src, pump, cpuTemp, cpuNow, state, air, wall, degraded.Concat(notes), lastShutdown) } };
+                        var doc = new Dictionary<string, object> { { "at", Json.Iso(reportAt.Value) }, { "text", SensorReport(src, pump, cpuTemp, cpuNow, state, air, wall, degraded.Concat(notes), lastShutdown, telemetry) } };
                         ThreadPool.QueueUserWorkItem(delegate
                         {
                             try { Json.WriteAtomic(Path.Combine(Paths.Root, "sensor-report.json"), doc); Log.Write("Sensor report made for the tray."); }
@@ -3325,7 +3622,7 @@ namespace LoopMedic
         // The tray's "Save sensor report": every reading, as text, for troubleshooting or a bug report. Made from what the
         // last check already read. No PC name, user name or serial number goes in.
         static string SensorReport(ISensorSource src, SensorInfo pump, SensorInfo cpuTemp, string cpu, string state, bool air, DateTime wall,
-                                   IEnumerable<string> problems, Dictionary<string, object> shutdown)
+                                   IEnumerable<string> problems, Dictionary<string, object> shutdown, SystemTelemetry telemetry)
         {
             var b = new StringBuilder();
             Action<string> L = t => b.Append(t).Append("\r\n");
@@ -3343,6 +3640,23 @@ namespace LoopMedic
                 DateTime? off = Json.Date(shutdown, "at");
                 L(""); L("Last unexpected power-off" + (off.HasValue ? " (" + off.Value.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + ")" : "") + ":");
                 foreach (string k in new[] { "kindLine", "verdictText", "hardwareText" }) if (!string.IsNullOrEmpty(Json.Str(shutdown, k))) L("  " + Json.Str(shutdown, k));
+            }
+            if (telemetry != null)
+            {
+                var disks = telemetry.CachedDisks();
+                if (disks.Count > 0)
+                {
+                    L(""); L("== Disks (SMART) ==");
+                    foreach (var d in disks)
+                    {
+                        string line = "  " + (Json.Str(d, "model") ?? "Drive") + " (" + (Json.Str(d, "status") ?? "?") + ")";
+                        double? life = Json.Num(d, "lifePct"), tc = Json.Num(d, "tempC"), poh = Json.Num(d, "powerOnHours");
+                        if (life.HasValue) line += ", life " + life.Value.ToString("0", CultureInfo.InvariantCulture) + "%";
+                        if (tc.HasValue) line += ", " + tc.Value.ToString("0", CultureInfo.InvariantCulture) + " \u00B0C";
+                        if (poh.HasValue && poh.Value > 0) line += ", " + poh.Value.ToString("0", CultureInfo.InvariantCulture) + " h";
+                        L(line);
+                    }
+                }
             }
             foreach (var chip in src.Sensors.GroupBy(x => x.HardwareType + "|" + x.HardwareName))
             {

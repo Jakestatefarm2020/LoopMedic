@@ -59,11 +59,13 @@ class Rig:
             sensors.insert(0, {"id": PUMP_ID, "name": "Fan #1", "type": "Fan", "hw": "SuperIO", "value": s["pump"]})
         for i, (name, rpm) in enumerate(s.get("ec") or []):   # fans on the board's second sensor chip (embedded controller)
             sensors.append({"id": f"/motherboard/ec/fan/{i}", "name": name, "type": "Fan", "hw": "EmbeddedController", "value": rpm})
+        for x in s.get("extra") or []:
+            sensors.append(x)
         doc = {"cpuName": s["cpuName"], "sensors": sensors, "boardName": s.get("board", ""),
                "clockOffsetSeconds": s["clockOffsetSeconds"], "privilegeFail": s["privilegeFail"]}
         if s.get("oneShot"):
             doc["oneShot"], doc["oneShotNonce"] = s["oneShot"], s["oneShotNonce"]
-        for k in ("bootId", "shutdownEvents", "hardwareErrors", "bootSeconds", "updateThrows", "boardLock", "cpuLock"):   # power-off log tests: this "boot" + shutdown events; failing reads
+        for k in ("bootId", "shutdownEvents", "hardwareErrors", "bootSeconds", "updateThrows", "boardLock", "cpuLock", "disks"):   # power-off log tests: this "boot" + shutdown events; failing reads
             if k in s:
                 doc[k] = s[k]
         self.write_json("fake-sensors.json", doc)
@@ -2163,6 +2165,33 @@ def t_checkup_first_run_counts_no_gap():
     ck = read_rig_json(r, "checkup-period.json") or {}
     nr = (ck.get("seconds") or {}).get("notRunning")
     expect(nr == 0, f"the PC's uptime before the update isn't counted as 'not running' ({nr})", p)
+    return p
+
+
+def t_telemetry_and_diagnostics():
+    r = Rig("telemetry_diag")
+    extra_sensors = [
+        {"id": "/lpc/nct6797d/0/voltage/0", "name": "CPU VCore", "type": "Voltage", "hw": "SuperIO", "value": 1.24},
+        {"id": "/lpc/nct6797d/0/voltage/1", "name": "+12V", "type": "Voltage", "hw": "SuperIO", "value": 12.096},
+        {"id": "/lpc/nct6797d/0/voltage/2", "name": "+5V", "type": "Voltage", "hw": "SuperIO", "value": 5.04},
+        {"id": "/lpc/nct6797d/0/voltage/3", "name": "+3.3V", "type": "Voltage", "hw": "SuperIO", "value": 3.312},
+    ]
+    fake_disks = [{"driveNumber": 0, "model": "Test NVMe SSD", "status": "Good", "lifePct": 98, "tempC": 37, "powerOnHours": 420}]
+    r.push(bootId="401", extra=extra_sensors, disks=fake_disks)
+    r.start(duration=14); r.wait(); p = []
+    fl = read_rig_json(r, "flight.json") or {}
+    cols = fl.get("metricsCols") or []
+    metrics = fl.get("metrics") or []
+    msum = fl.get("metricsSummary") or {}
+    expect(cols == ["t", "vcore", "v12", "v5", "v33", "ramPct"], f"flight.json metricsCols: {cols}", p)
+    expect(len(metrics) >= 3 and len(metrics[0]) == 6 and metrics[0][1] == 1.24 and metrics[0][2] == 12.096, f"flight.json metrics: {metrics[:2]}", p)
+    expect(msum.get("v12Min") == 12.096 and msum.get("v12Max") == 12.096, f"metricsSummary: {msum}", p)
+    diag = read_rig_json(r, "diagnostics.json") or {}
+    expect(diag.get("version") == "2.5.5", f"diagnostics version: {diag.get('version')}", p)
+    expect(((diag.get("memory") or {}).get("totalMb") or 0) > 0, f"diagnostics memory: {diag.get('memory')}", p)
+    expect(((diag.get("voltages") or {}).get("current") or {}).get("vcore") == 1.24, f"diagnostics voltages: {diag.get('voltages')}", p)
+    disks = diag.get("disks") or []
+    expect(len(disks) == 1 and disks[0].get("model") == "Test NVMe SSD" and disks[0].get("lifePct") == 98, f"diagnostics disks: {disks}", p)
     return p
 
 

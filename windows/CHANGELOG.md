@@ -2,6 +2,13 @@
 
 LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers and rules.
 
+## 2.5.5 — unreleased
+
+Richer pre-crash telemetry and disk health snapshots for troubleshooting, with no changes to the trip rules.
+
+- **Extra pre-crash metrics in the power-off log (`flight.json`).** Logs motherboard voltage rails (`Vcore`, `+12V`, `+5V`, `+3.3V`) and physical RAM usage alongside the pump/CPU samples, plus boot-wide min/max summaries.
+- **Periodic diagnostics snapshot (`diagnostics.json`).** Every 5 minutes on a background thread, saves RAM usage, voltage rail min/max, WHEA hardware error counts since boot, and SMART / NVMe disk health (via `DiskInfoToolkit.dll`) without ever blocking the 2-second safety loop. Disk SMART summaries also appear in **Save sensor report**.
+
 ## 2.5.4 — 2026-12-21
 
 Other monitoring programs can no longer leave LoopMedic looking at an old reading. The trip rules are unchanged.
