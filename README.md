@@ -49,6 +49,7 @@ From the [latest release](../../releases/latest), under **Assets**:
   Guide: [windows/package/README.txt](windows/package/README.txt)
 - **Linux (systemd):** `LoopMedic-Linux.tar.gz` - unpack, run `bash install.sh` as your normal user.
   Guide: [linux/README.txt](linux/README.txt)
+- **LoopAnalyzer (Windows Early Preview):** [analyzer-v0.5](../../releases/tag/analyzer-v0.5) - optional PC health & crash diagnostics companion for LoopMedic 2.5.5+.
 
 **Updating:** click the version number at the top of the tray panel. Nothing checks in the background.
 Releases are signed, and the tray refuses a download whose signature doesn't match.
@@ -60,6 +61,7 @@ signed by one of these two:
 |---|---|
 | Main   | `D2DD 9D2B 5A05 B6CF E1DE 1FF4 E5D7 B3D9 0F10 8D8C 0394 70A7 F1CD BA84 76E2 D6FC` |
 | Backup | `F39B 6717 DC87 ACB9 DBAD 67A7 C362 B5C0 98A3 1F5A 18AD F417 99BE 77DD 295F 872D` |
+| LoopAnalyzer | `74CA 60C8 66BC B6AA 313B BE09 A320 0980 9685 168E 41EF E9B8 AB15 F02A 39C9 597C` |
 
 <details>
 <summary><b>For developers</b>: repo layout, building, tests</summary>
