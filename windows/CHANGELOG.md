@@ -2,7 +2,7 @@
 
 LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers and rules.
 
-## 2.5.4 — unreleased
+## 2.5.4 — 2026-12-21
 
 Other monitoring programs can no longer leave LoopMedic looking at an old reading. The trip rules are unchanged.
 
