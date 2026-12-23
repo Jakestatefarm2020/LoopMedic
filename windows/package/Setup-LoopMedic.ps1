@@ -83,6 +83,22 @@ function Save-BoardFanAnswer([string]$Folder, [string]$Answer) {
     $now = (Get-Date).ToString('o')
     [ordered]@{ answer = $(if ($Answer) { $Answer } else { $null }); at = $now; firstAt = $now } | ConvertTo-Json | Set-Content (Join-Path $Folder 'board-fans.json') -Encoding UTF8
 }
+# "Keep these settings": every saved setting is carried over, not just the ones setup asks about.
+function Copy-KeptSettings($Cfg, $Old) {
+    foreach ($p in $Cfg.PSObject.Properties) {
+        $o = $Old.PSObject.Properties[$p.Name]
+        if ($o -and $null -ne $o.Value) { $p.Value = $o.Value }
+    }
+}
+# How long the CPU may sit at a kept limit. Setups before 2.5.6 could save 30 s for a chip that is designed to run
+# at its limit and needs longer (cpu-limits.json: hotSeconds), so a kept limit at that chip's maximum gets the longer time.
+function Get-KeptHotSeconds($Old, $Limits, [string]$CpuName) {
+    $hot = [double]$Old.CpuHotSeconds
+    if ($hot -le 0) { $hot = 30 }
+    $m = $Limits.chips | Where-Object { $CpuName -match $_.match } | Select-Object -First 1
+    if ($m -and $m.runsAtLimit -and $m.hotSeconds -and [double]$Old.CpuMaxTempC -ge [double]$m.tjmax) { $hot = [Math]::Max($hot, [double]$m.hotSeconds) }
+    return $hot
+}
 function Get-PawnIO { Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO' -ErrorAction SilentlyContinue }
 
 # GitHub's green "Code > Download ZIP" button gives the source code without the sensor library (it isn't kept in git).
@@ -413,9 +429,9 @@ try {
         $tj = [double]$e.tjmax
         if ($e.runsAtLimit) {
             $hs = if ($e.hotSeconds) { [double]$e.hotSeconds } else { 30 }
-            return @{ Trip = $tj; Hot = $hs; Why = "$($e.family): max $tj C. These CPUs are DESIGNED to sit at $tj C under heavy load, so the trip is the limit itself held for $hs s. The pump check is the main protection on this chip." }
+            return @{ Trip = $tj; Hot = $hs; Why = "$($e.family): the maker's maximum is $tj C, and these CPUs are designed to run right at it under heavy load. That's why LoopMedic waits $hs seconds." }
         }
-        return @{ Trip = $tj - 5; Hot = 30; Why = "$($e.family): max $tj C. Normal heavy load stays below that, so $($tj - 5) C held for 30 s means cooling has failed." }
+        return @{ Trip = $tj - 5; Hot = 30; Why = "$($e.family): the maker's maximum is $tj C. Normal heavy use stays below $($tj - 5) C, so staying there means cooling has failed." }
     }
     $hotSeconds = 0
     if (-not $cpuTemp) {
@@ -427,11 +443,12 @@ try {
         Write-Host 'No CPU temperature sensor found - the temperature backup can''t work on this PC.' -ForegroundColor Yellow
         $maxTemp = 0
     } elseif ($keep -and $maxTemp -gt 0) {
-        Write-Host "Keeping the CPU limit: $maxTemp C"
+        $hotSeconds = Get-KeptHotSeconds $old $limits ([string]$cpuHw.Name)
+        Write-Host "Keeping the CPU limit: $maxTemp C for $hotSeconds s"
     } else {
         $match = $limits.chips | Where-Object { $cpuHw.Name -match $_.match } | Select-Object -First 1
         if ($match) { $adv = Get-ChipAdvice $match }
-        else { $adv = @{ Trip = [double]$limits.fallbackTripC; Hot = 30; Why = "This CPU isn't in LoopMedic's table, so it uses the safe default of $($limits.fallbackTripC) C. If you know your CPU's max temperature (Tjmax), pick its family from the list or type a limit about 5 C below it." } }
+        else { $adv = @{ Trip = [double]$limits.fallbackTripC; Hot = 30; Why = "This CPU isn't in LoopMedic's list, so $($limits.fallbackTripC) C is the safe default. If you know your CPU's family, pick it from the list." } }
         Write-Host ("CPU temperature now: {0:N1} C  ({1})" -f $cpuTemp.Value, $cpuTemp.Name)
         Write-Host "Suggested: power off if the CPU stays at $($adv.Trip) C or more for $($adv.Hot) s." -ForegroundColor White
         Write-Host $adv.Why
@@ -476,17 +493,20 @@ try {
 
     $cfgPath = Join-Path $here 'config.json'
     $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
+    if ($keep) { Copy-KeptSettings $cfg $old }
     $cfg.PumpSensorId = if ($pump) { $pump.Identifier.ToString() } else { '' }
     $cfg.CpuTempSensorId = if ($cpuTemp) { $cpuTemp.Identifier.ToString() } else { '' }
     $cfg.CpuMaxTempC = $maxTemp
     $cfg | Add-Member -NotePropertyName CoolerType -NotePropertyValue $(if ($air) { 'air' } else { 'aio' }) -Force
     $cfg | Add-Member -NotePropertyName EarlyWarning -NotePropertyValue $early -Force
-    if ($air) {
+    if ($keep) {
+        # carried over with the other settings
+    } elseif ($air) {
         # CPU fans idle much slower than pumps: warn below 250 rpm (or 60% of what it reads now, if that's lower),
         # but always above the 150 rpm "stopped" line. The stopped rule itself is the same as for a pump.
         $fanNow = if ($pump) { [double]$pump.Value } else { 400 }
         $cfg.PumpMinRpm = [int][Math]::Max(160, [Math]::Min(250, [Math]::Floor($fanNow * 0.6)))
-    }
+    } else { $cfg.PumpMinRpm = 500 }     # config.json may be left over from an earlier air-cooler run
     if ($hotSeconds -gt 0) { $cfg | Add-Member -NotePropertyName CpuHotSeconds -NotePropertyValue $hotSeconds -Force }
     # remembered so LoopMedic notices a CPU swap (a new CPU needs its own limit)
     $cfg | Add-Member -NotePropertyName CpuName -NotePropertyValue ([string]$cpuHw.Name) -Force
@@ -557,6 +577,8 @@ try {
     }
     Write-Host ''
     Write-Host "That's all the questions." -ForegroundColor White
+    Write-Host 'In a real emergency you get a 30-second countdown (5 seconds if the CPU is already too hot), and you can cancel it.'
+    Write-Host 'After that the PC powers off at once and unsaved work is lost.' -ForegroundColor Yellow
     if (-not (Read-YesNo 'Run the safe test and install LoopMedic (and its tray icon) so it runs at every startup?')) {
         Remove-Item (Join-Path $here 'mail.json'), (Join-Path $here 'board-fans.json') -Force -ErrorAction SilentlyContinue
         Write-Host 'Not installed. Run Install.bat again whenever you are ready.'
@@ -586,7 +608,12 @@ try {
             }
         } else {
             $out = & $guard --worker --root $testRoot --once --no-eventlog 2>&1 | ForEach-Object { "$_" }
+            $code = $LASTEXITCODE
             $out | ForEach-Object { Write-Host "  $_" }
+            if ($code -ne 0) {
+                Write-Host "TEST FAILED: LoopMedic can't read the CPU temperature. Not installing. Send the lines above to whoever gave you this." -ForegroundColor Red
+                Exit-Setup 1
+            }
         }
     } finally {
         Remove-Item $testRoot -Recurse -Force -ErrorAction SilentlyContinue

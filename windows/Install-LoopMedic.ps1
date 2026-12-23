@@ -246,7 +246,7 @@ try {
     } elseif ($mailIsNew) {
         @'
 {
-  "_read_me": "LoopMedic email alerts (optional). Fill in your mail server, set Enabled to true and save. Open this file in Notepad run as administrator. LoopMedic picks up the change within seconds - no restart. Type the password as plain text: LoopMedic encrypts it as soon as it sees it (a copied file is useless on another PC; on this PC the real protection is that this file is admin-only - use an app password). Then right-click the tray icon > Send a test email.",
+  "_read_me": "LoopMedic alerts (optional): email, ntfy phone notifications and Discord. Fill in the ones you want, set Enabled / NtfyEnabled / DiscordEnabled to true and save. Open this file in Notepad run as administrator. LoopMedic picks up the change within seconds - no restart. Type the password, topic or webhook as plain text: LoopMedic encrypts it as soon as it sees it (a copied file is useless on another PC; on this PC the real protection is that this file is admin-only - use an app password). Then right-click the tray icon > Send a test email.",
   "_security": "starttls = port 587 (most providers). none = port 25 (a local relay with no encryption; the username and password are NOT sent). Port 465 (SSL) is not supported.",
   "_tip": "Gmail, Outlook and most big providers need an app password here, not your normal password. To = one address, or several separated by commas.",
   "Enabled": false,
@@ -258,7 +258,14 @@ try {
   "From": "",
   "To": "",
   "_monthly": "MonthlyCheckup true = also a short report once a month (the subject says all good or needs a look).",
-  "MonthlyCheckup": false
+  "MonthlyCheckup": false,
+  "_ntfy": "Free phone notifications: install the ntfy app and subscribe to the topic you write here. Anyone who knows the topic can read it, so make it long and random.",
+  "NtfyEnabled": false,
+  "NtfyServer": "https://ntfy.sh",
+  "NtfyTopic": "",
+  "_discord": "Discord: Server settings > Integrations > Webhooks > New webhook > Copy webhook URL.",
+  "DiscordEnabled": false,
+  "DiscordWebhook": ""
 }
 '@ | Set-Content $mailDest -Encoding UTF8
     }
@@ -273,19 +280,6 @@ try {
 
     # control\ is the one folder users may write: the tray app drops pause/test/cancel requests here.
     # The watchdog only ever reads dates out of these files.
-    # Users: list the folder and create files in it, and change/delete the files inside - but not delete, rename or
-    # re-attribute the folder itself. (Older installs gave Modify on the folder too: /remove drops that first.)
-    # The watchdog never writes in here (its own "power off now" goes in the admin-only folder).
-    New-Item -ItemType Directory -Force "$Dest\control" | Out-Null
-    & icacls.exe "$Dest\control" /remove:g '*S-1-5-32-545' | Out-Null
-    & icacls.exe "$Dest\control" /grant '*S-1-5-32-545:(RX,WD)' '*S-1-5-32-545:(OI)(IO)M' | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Couldn't set the control folder's permissions (icacls exit $LASTEXITCODE)." }
-
-    # ---- Event Viewer source (Windows Logs > Application > LoopMedic) ----
-    try { if (-not [Diagnostics.EventLog]::SourceExists('LoopMedic')) { New-EventLog -LogName Application -Source 'LoopMedic' } }
-    catch { Write-Host "Note: couldn't register the Event Viewer source ($($_.Exception.Message)); the log file still has everything." }
-
-    # control\ is the one folder users may write: the tray app drops pause/test/cancel requests here.
     # Users: list the folder and create files in it, and change/delete the files inside - but not delete, rename or
     # re-attribute the folder itself. (Older installs gave Modify on the folder too: /remove drops that first.)
     # The watchdog never writes in here (its own "power off now" goes in the admin-only folder).

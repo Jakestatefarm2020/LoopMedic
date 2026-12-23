@@ -6,7 +6,7 @@ Runs the real loopmedic/loopmedic.py against fake /sys + /proc trees in throwawa
     python3 tests/run-tests.py               all scenarios (in parallel, ~1.5 min)
     python3 tests/run-tests.py spike cancel  only the ones whose names contain these words
 """
-import base64, json, os, re, socket, socketserver, subprocess, sys, tempfile, threading, time
+import base64, json, os, re, socket, socketserver, shutil, subprocess, sys, tempfile, threading, time
 from datetime import datetime, timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1428,7 +1428,7 @@ def t_damaged_records_never_stop_protection():
         r = Rig("damaged_" + name, temp=92); set_boot(r, "boot-a")
         for fn, text in files.items():
             w(os.path.join(r.root, fn), text)
-        r.start(duration=14)
+        r.start(duration=20)     # 4 s + 10 s stopped + a 3 s countdown, with room for a busy PC
         rigs.append((name, r))
     time.sleep(4)
     for _, r in rigs:
@@ -1534,7 +1534,7 @@ def t_loop_errors_still_report():
     r = Rig("loop_errors"); set_boot(r, "boot-l"); write_mail(r, smtp.port)
     r.start("--simulate-loop-error-after", 5, duration=46)
     time.sleep(42); st = r.status(); age = status_age(r)
-    r.wait(); time.sleep(1)
+    r.proc.kill(); r.wait()    # --duration is part of the check that fails here, so it never ends by itself
     log = r.log(); subs = smtp.subjects(); p = []
     expect(st["state"] == "DEGRADED", f"DEGRADED while checks fail: {st['state']}", p)
     expect(age < 5, f"status.json still being written ({age:.0f} s old)", p)
@@ -1696,6 +1696,42 @@ def t_safe_update_rolls_back():
     expect(out["b"] == ["1.0.2", "1.0.2", "1.0.1"], f"good update: 1.0.2 runs, 1.0.1 kept as previous ({out['b']})", p)
     expect(out["c_err"] and "put back" in out["c_err"], f"broken update reports a rollback ({out['c_err']})", p)
     expect(out["c"][:2] == ["1.0.2", "1.0.2"], f"1.0.2 is installed and reporting again ({out['c']})", p)
+    return p
+
+
+def t_setup_kept_settings():
+    """"Keep these settings": a chip that runs at its limit gets its longer hold time back (the window used to save 30 s)."""
+    code = ("import sys, json; sys.path.insert(0, sys.argv[1]); import setup_loopmedic as s; "
+            "k = lambda c, m, h: s.kept_hot_seconds({'CpuMaxTempC': m, 'CpuHotSeconds': h}, c); "
+            "print(json.dumps([k('AMD Ryzen 7 9700X', 95, 30), k('AMD Ryzen 7 9700X', 85, 30), k('AMD Ryzen 7 9700X', 95, 90), k('AMD Ryzen 7 7800X3D', 84, 30)]))")
+    out = subprocess.run([sys.executable, "-c", code, os.path.dirname(SRC)], capture_output=True, text=True, timeout=60)
+    p = []
+    expect(out.stdout.strip() == "[60.0, 30.0, 90.0, 30.0]", f"kept hold times ({out.stdout.strip()} {out.stderr[-300:]})", p)
+    return p
+
+
+def t_setup_check_without_pump():
+    """Temperature-only setup: the check before installing fails if nothing can be watched, and passes if the CPU can be read."""
+    good, bad = Rig("setup_check_ok", temp=45), Rig("setup_check_bad", temp=45)
+    for r, temp_id in ((good, None), (bad, "gone|temp1")):
+        path = os.path.join(r.root, "config.json")
+        c = json.load(open(path, encoding="utf-8")); c["PumpSensorId"] = ""
+        if temp_id:
+            c["CpuTempSensorId"] = temp_id
+        w(path, json.dumps(c))
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import setup_loopmedic as s, subprocess as sp; run = sp.run; "
+            "s.subprocess.run = lambda a, **k: run(a + ['--sysfs', sys.argv[3], '--proc', sys.argv[4]], **k); "
+            "lines = []; print('RESULT', s.dry_run_test(sys.argv[2], False, lines=lines), len(lines) > 0)")
+    res = {}
+    for name, r in (("good", good), ("bad", bad)):
+        if name == "bad":
+            shutil.rmtree(os.path.join(r.root, "sys")); os.makedirs(os.path.join(r.root, "sys", "class", "hwmon"))
+        out = subprocess.run([sys.executable, "-c", code, os.path.dirname(SRC), os.path.join(r.root, "config.json"), os.path.join(r.root, "sys"),
+                              os.path.join(r.root, "proc")], capture_output=True, text=True, timeout=60)
+        res[name] = next((x for x in out.stdout.splitlines() if x.startswith("RESULT")), out.stderr[-300:])
+    p = []
+    expect(res["good"] == "RESULT True True", f"readable CPU passes ({res['good']})", p)
+    expect(res["bad"] == "RESULT False True", f"nothing to watch fails ({res['bad']})", p)
     return p
 
 

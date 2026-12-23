@@ -20,11 +20,14 @@ It only reads sensors: it never changes a fan or pump speed and leaves your cool
 the kernel's hwmon drivers on Linux) briefly writes the sensor chip's index and bank registers - that's
 how those chips are read, and why monitoring tools share a lock so they don't get in each other's way.
 
+**The power-off is immediate:** programs close at once and unsaved work is lost. You get a 30-second countdown
+first (5 seconds if the CPU is already over its limit), and you can cancel it.
+
 **Also:** a **power-off log** (the last 5 minutes of pump speed and CPU temperature, shown as graphs
 after a power-off, and a plain verdict if the PC ever went off unexpectedly) · a short **monthly checkup** ·
 your graphics card's temperature in the tray (view only) · **ntfy** phone push, **Discord** webhook, and
 optional SMTP email alerts · **dead case-fan warnings** with auto-learning zero-RPM curves · **seven tray
-themes** · a **guided GUI setup wizard** (with CLI fallback on Linux) · a self-check at every boot and a
+themes** · a **guided setup window** (or `./install.sh --cli` for text on Linux) · a self-check at every boot and a
 self-test every month · an **experimental** early warning for a pump or fan that is slowly slowing down
 (off unless you turn it on in setup).
 
@@ -45,22 +48,24 @@ From the [latest release](../../releases/latest), under **Assets**:
 > Don't use GitHub's green **Code → Download ZIP** button. That's the source code only, without the sensor
 > library LoopMedic needs, so setup can't run from it.
 
-- **Windows 10 / 11:** `LoopMedic.zip` - unzip, run `Install.bat`, follow the setup.
+- **Windows 10 / 11:** `LoopMedic.zip` - right-click it, choose **Extract All**, open the new folder and run
+  `Install.bat`. You can ignore the `.sig` files and "Source code".
   Guide: [windows/package/README.txt](windows/package/README.txt)
 - **Linux (systemd):** `LoopMedic-Linux.tar.gz` - unpack, run `bash install.sh` as your normal user.
   Guide: [linux/README.txt](linux/README.txt)
-- **LoopAnalyzer (Windows Early Preview):** [analyzer-v0.5](../../releases/tag/analyzer-v0.5) - optional PC health & crash diagnostics companion for LoopMedic 2.5.5+.
+- **LoopAnalyzer (Windows, early preview):** [analyzer-v0.6](../../releases/tag/analyzer-v0.6) - an optional PC health and crash checkup.
+  It works on its own and says more with LoopMedic 2.5.5 or newer installed.
 
 **Updating:** click the version number at the top of the tray panel. Nothing checks in the background.
 Releases are signed, and the tray refuses a download whose signature doesn't match.
 
-**Release signing keys** (RSA-3072; fingerprint = SHA-256 of the key's modulus). Updates are accepted only if
-signed by one of these two:
+**Release signing keys** (RSA-3072; fingerprint = SHA-256 of the key's modulus). LoopMedic accepts an
+update only if it is signed with the main or backup key. LoopAnalyzer has a key of its own:
 
 | key | fingerprint |
 |---|---|
-| Main   | `D2DD 9D2B 5A05 B6CF E1DE 1FF4 E5D7 B3D9 0F10 8D8C 0394 70A7 F1CD BA84 76E2 D6FC` |
-| Backup | `F39B 6717 DC87 ACB9 DBAD 67A7 C362 B5C0 98A3 1F5A 18AD F417 99BE 77DD 295F 872D` |
+| LoopMedic, main | `D2DD 9D2B 5A05 B6CF E1DE 1FF4 E5D7 B3D9 0F10 8D8C 0394 70A7 F1CD BA84 76E2 D6FC` |
+| LoopMedic, backup | `F39B 6717 DC87 ACB9 DBAD 67A7 C362 B5C0 98A3 1F5A 18AD F417 99BE 77DD 295F 872D` |
 | LoopAnalyzer | `74CA 60C8 66BC B6AA 313B BE09 A320 0980 9685 168E 41EF E9B8 AB15 F02A 39C9 597C` |
 
 <details>
@@ -84,6 +89,13 @@ How it works, including the threat model: [windows/ARCHITECTURE.md](windows/ARCH
 What changed: [windows/CHANGELOG.md](windows/CHANGELOG.md) · [linux/CHANGELOG.md](linux/CHANGELOG.md).
 
 </details>
+
+## What LoopMedic reads and sends
+
+On Windows it also reads the board's voltages, memory use, Windows' hardware error records and the disks' health data (SMART),
+every 5 minutes, and keeps them in `C:\ProgramData\LoopMedic` to help explain a crash. All of it stays on your PC.
+LoopMedic only goes online for the alerts you set up (ntfy, Discord, email) and when you click the version number to
+check for an update.
 
 ## License
 

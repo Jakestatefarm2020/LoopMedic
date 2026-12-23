@@ -35,7 +35,7 @@ using System.Web.Script.Serialization;
 [assembly: AssemblyDescription("LoopMedic watchdog - powers the PC off if the AIO pump stops or the CPU overheats")]
 [assembly: AssemblyCompany("Jake")]
 [assembly: AssemblyCopyright("(c) 2026 Jake")]
-[assembly: AssemblyVersion("2.5.5.0")]
+[assembly: AssemblyVersion("2.5.6.0")]
 
 namespace LoopMedic
 {
@@ -122,7 +122,7 @@ namespace LoopMedic
 
     static class Program
     {
-        public const string Version = "2.5.5";
+        public const string Version = "2.5.6";
         public static Options Opt;
 
         static int Main(string[] args)
@@ -1817,6 +1817,7 @@ namespace LoopMedic
         long totalMb, availMb;
         double lastDiagMono = double.NegativeInfinity;
         volatile bool diagBusy;
+        bool saveProblemLogged, diskProblemLogged;   // each said once per start: only troubleshooting data, protection never needs it
         List<Dictionary<string, object>> cachedDisks = new List<Dictionary<string, object>>();
         readonly object diskGate = new object();
 
@@ -1940,7 +1941,10 @@ namespace LoopMedic
                     };
                     Json.WriteAtomic(diagPath, doc);
                 }
-                catch { }
+                catch (Exception e)
+                {
+                    if (!saveProblemLogged) { saveProblemLogged = true; Log.Write("Diagnostics: couldn't save diagnostics.json (" + e.Message + "). Only troubleshooting data is missing; protection isn't affected."); }
+                }
                 finally { diagBusy = false; }
             });
         }
@@ -2023,6 +2027,7 @@ namespace LoopMedic
                         d["powerOnCount"] = Prop(sm, "PowerOnCount");
                         d["hostReads"] = Prop(sm, "HostReads");
                         d["hostWrites"] = Prop(sm, "HostWrites");
+                        bool nvme = d["isNvme"] is bool && (bool)d["isNvme"];   // the IDs below are SATA ones: on NVMe, 05 is just "percentage used"
                         var warns = new List<Dictionary<string, object>>();
                         var attrs = Prop(sm, "SmartAttributes") as System.Collections.IEnumerable;
                         if (attrs != null)
@@ -2033,7 +2038,8 @@ namespace LoopMedic
                                 ulong raw = Convert.ToUInt64(Prop(a, "RawValue") ?? 0UL, CultureInfo.InvariantCulture);
                                 int cur = Convert.ToInt32(Prop(a, "CurrentValue") ?? 0, CultureInfo.InvariantCulture);
                                 int thr = Convert.ToInt32(Prop(a, "ThresholdValue") ?? 0, CultureInfo.InvariantCulture);
-                                bool critId = aid == 0x05 || aid == 0xC5 || aid == 0xC6 || aid == 0xC7;
+                                bool critId = !nvme && (aid == 0x05 || aid == 0xC5 || aid == 0xC6);
+                                if (!nvme && aid == 0xC7) { if (raw > 0) d["cableErrors"] = raw; continue; }   // transfer errors: the cable or plug, not a dying drive
                                 if ((critId && raw > 0) || (cur > 0 && thr > 0 && cur <= thr))
                                     warns.Add(new Dictionary<string, object> {
                                         { "id", "0x" + aid.ToString("X2", CultureInfo.InvariantCulture) },
@@ -2047,7 +2053,11 @@ namespace LoopMedic
                     list.Add(d);
                 }
             }
-            catch { }
+            catch (Exception e)
+            {
+                Exception x = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
+                if (!diskProblemLogged) { diskProblemLogged = true; Log.Write("Diagnostics: couldn't read the disks' health data (" + x.Message + "). Only troubleshooting data is missing; protection isn't affected."); }
+            }
             return list;
         }
 

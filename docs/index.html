@@ -6,7 +6,7 @@
   <meta name="google-site-verification" content="PGz9kWQX_WmoZ5Z9qJ-a3He8hxUbNd-idZmLIzBN6is" />
   <link rel="icon" type="image/svg+xml" href="logo.svg" />
   <title>LoopMedic — CPU Cooler (Air, AIO &amp; Liquid) Thermal Protection for Windows &amp; Linux</title>
-  <meta name="description" content="LoopMedic watches your CPU cooler—Air Cooler, AIO, or Custom Liquid—and powers your PC off cleanly if cooling fails, instead of letting your CPU cook at its thermal limit unnoticed. Open-source for Windows and Linux." />
+  <meta name="description" content="LoopMedic watches your CPU cooler—Air Cooler, AIO, or Custom Liquid—and powers your PC off if cooling fails, instead of letting your CPU cook at its thermal limit unnoticed. Free for personal use on Windows and Linux." />
   <meta name="keywords" content="LoopMedic, CPU cooler monitor, air cooler fan failure, AIO pump monitor, liquid cooler watchdog, CPU thermal protection, Windows tray monitor, Linux systemd watchdog" />
   <link rel="canonical" href="https://jakestatefarm2020.github.io/LoopMedic/" />
 
@@ -17,8 +17,8 @@
   <meta property="og:image" content="https://jakestatefarm2020.github.io/LoopMedic/panel.png" />
 
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="LoopMedic — AIO Pump &amp; CPU Thermal Protection" />
-  <meta name="twitter:description" content="AIO pump &amp; CPU thermal watchdog for Windows and Linux with a lightweight tray panel and 7 themes." />
+  <meta name="twitter:title" content="LoopMedic — CPU Cooler (Air, AIO &amp; Liquid) Protection" />
+  <meta name="twitter:description" content="Powers your PC off if your air cooler, AIO or custom loop stops. For Windows and Linux." />
   <meta name="twitter:image" content="https://jakestatefarm2020.github.io/LoopMedic/panel.png" />
 
   <script type="application/ld+json">
@@ -28,8 +28,8 @@
     "name": "LoopMedic",
     "applicationCategory": "UtilitiesApplication",
     "operatingSystem": "Windows, Linux",
-    "softwareVersion": "2.5.5",
-    "description": "Powers your PC off if your AIO pump or air cooler stops, instead of letting the CPU sit at its thermal limit unnoticed.",
+    "softwareVersion": "2.5.6",
+    "description": "Powers your PC off if your air cooler, AIO or custom loop stops, instead of letting the CPU sit at its thermal limit unnoticed.",
     "url": "https://jakestatefarm2020.github.io/LoopMedic/",
     "downloadUrl": "https://github.com/Jakestatefarm2020/LoopMedic/releases/latest",
     "codeRepository": "https://github.com/Jakestatefarm2020/LoopMedic",
@@ -168,7 +168,7 @@
       <div class="brand">
         <img src="logo.svg" alt="LoopMedic logo" width="24" height="24" style="display:block;" />
         <span>LoopMedic</span>
-        <span class="pill"><span class="dot"></span>v2.5.5</span>
+        <span class="pill"><span class="dot"></span>v2.5.6</span>
       </div>
       <nav>
         <a href="https://github.com/Jakestatefarm2020/LoopMedic">GitHub</a>
@@ -180,13 +180,13 @@
     <main>
       <section class="hero" style="margin-top:0;">
         <div>
-          <h1>Shut down cleanly before a dead CPU cooler cooks your processor.</h1>
+          <h1>Powers your PC off before a dead cooler cooks your processor.</h1>
           <p class="lead">
-            <strong>LoopMedic</strong> runs as a lightweight system watchdog on Windows and Linux for <strong>Air Coolers, AIOs, and Custom Liquid Coolers</strong>. If your CPU fan or pump stops—or your CPU overheats—it gives you a 30-second countdown pop-up (cancelable) and powers the PC off instead of leaving it idling at 95–105 °C.
+            <strong>LoopMedic</strong> runs as a lightweight system watchdog on Windows and Linux for <strong>Air Coolers, AIOs, and Custom Liquid Coolers</strong>. If your CPU fan or pump stops—or your CPU overheats—you get a 30-second countdown you can cancel (5 seconds if the CPU is already too hot). Then the PC powers off at once, so unsaved work is lost, but the CPU isn't left sitting at 95–105 °C.
           </p>
           <div class="cta-row">
-            <a class="btn primary" href="https://github.com/Jakestatefarm2020/LoopMedic/releases/latest">Download v2.5.5 (Win + Linux)</a>
-            <a class="btn" href="https://github.com/Jakestatefarm2020/LoopMedic/releases/tag/analyzer-v0.5">LoopAnalyzer v0.5 (Preview)</a>
+            <a class="btn primary" href="https://github.com/Jakestatefarm2020/LoopMedic/releases/latest">Download v2.5.6 (Win + Linux)</a>
+            <a class="btn" href="https://github.com/Jakestatefarm2020/LoopMedic/releases/tag/analyzer-v0.6">LoopAnalyzer v0.6 (Preview)</a>
             <a class="btn" href="https://github.com/Jakestatefarm2020/LoopMedic">View Source on GitHub</a>
           </div>
           <div class="badges">
@@ -215,15 +215,15 @@
           </div>
           <div class="card">
             <h3>Power-off log &amp; monthly checkup</h3>
-            <p>Keeps the last 5 minutes of pump and CPU readings so you know why the PC shut down, plus a 6-line monthly protection checkup.</p>
+            <p>Keeps the last 5 minutes of pump and CPU readings so you know why the PC shut down, plus a short monthly checkup.</p>
           </div>
           <div class="card">
             <h3>Read-only &amp; self-checking</h3>
-            <p>Never writes fan curves or cooler settings. Runs a start-up self-check every boot, a monthly self-test, and optional SMTP email alerts.</p>
+            <p>Never writes fan curves or cooler settings. Runs a start-up self-check every boot, a monthly self-test, and optional phone (ntfy), Discord and email alerts.</p>
           </div>
           <div class="card">
             <h3>LoopAnalyzer (Early Preview)</h3>
-            <p>Optional Windows companion that reads LoopMedic 2.5.5 telemetry, crash dumps, WHEA errors, drivers, and SMART disk health in plain English. <a href="https://github.com/Jakestatefarm2020/LoopMedic/releases/tag/analyzer-v0.5" style="color:var(--accent);">Download v0.5</a></p>
+            <p>Optional Windows checkup that explains crashes, hardware errors, drivers and disk health in plain English. Works with or without LoopMedic. <a href="https://github.com/Jakestatefarm2020/LoopMedic/releases/tag/analyzer-v0.6" style="color:var(--accent);">Download v0.6</a></p>
           </div>
         </div>
       </section>

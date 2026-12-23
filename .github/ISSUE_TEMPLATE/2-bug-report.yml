@@ -7,7 +7,7 @@ body:
     id: version
     attributes:
       label: LoopMedic version
-      placeholder: "2.5.5"
+      placeholder: "2.5.6"
     validations:
       required: true
   - type: dropdown
@@ -32,7 +32,7 @@ body:
       options:
         - Setup / install
         - Tray / panel
-        - Email alerts
+        - Alerts (ntfy, Discord, email)
         - Updates
         - Monthly checkup / power-off log
         - Uninstall

@@ -1,4 +1,4 @@
-LoopMedic 2.4 for Linux                                            by Jake
+LoopMedic 2.5 for Linux                                            by Jake
 ==========================================================================
 
   Powers your PC off if your CPU cooler (AIO pump or air cooler fan)
@@ -20,7 +20,10 @@ LoopMedic 2.4 for Linux                                            by Jake
   Experimental early warning (off unless you turn it on in setup): it
   learns your pump's normal speed (about 5 days) and warns - never powers
   off - if it slowly runs slower (EARLY WARNING).
-  Optional email alerts through your own mail server (EMAIL ALERTS).
+  Optional alerts by phone (ntfy), Discord or email (ALERTS).
+
+  THE POWER-OFF IS IMMEDIATE: programs close at once and unsaved work is
+  lost. The countdown comes first, and you can cancel it.
 
   PLEASE READ: NO WARRANTY
   LoopMedic is an EXTRA layer of protection, not a replacement for the
@@ -41,37 +44,38 @@ INSTALL (about 3 minutes)
 
          bash install.sh
 
-     It asks for your sudo password when it needs it, and walks you
-     through six steps:
+     First, in the terminal, it may offer two things (each needs your
+     sudo password):
+       - PySide6, for the setup window and the tray icon. Without it,
+         setup asks its questions in the terminal; protection is the same.
+       - if no fans show up, the nct6683 driver with force=1 (newer MSI
+         boards use this Nuvoton chip; it is only READ, no fan speed is
+         ever changed). It keeps that setting.
 
-     1/6 Tray icon support   offers: sudo pacman -S --needed pyside6
-                             (the tray only - protection works without it)
-     2/6 Motherboard sensors if no fans show up, offers to enable the
-                             nct6683 driver with force=1 (newer MSI boards
-                             use this Nuvoton chip; it is only READ, no fan
-                             speed is ever changed), and keeps that setting
-     3/6 Your CPU cooler     AIO / water loop or air cooler, then a
-                             numbered fan list, fastest on top, with live
-                             speeds: change the pump speed in your cooler
-                             app and watch which number moves. The likely
-                             pump is marked and Enter picks it.
-                             No header at pump speed? Your AIO may report
-                             over USB only - pick 0 (temperature only).
-     4/6 CPU limit           suggested for YOUR chip from a table of
-                             common AMD/Intel CPUs (9800X3D: 90 C).
-                             Enter takes it, or type your own (80 or 80c),
-                             or l picks a family from a list.
-                             It can't be turned off. Then: try the
-                             EXPERIMENTAL early warning? y/n
-     5/6 Email alerts        optional; n skips (set up later in
-                             /etc/loopmedic/mail.json). y asks for your
-                             mail server and sends a test email
-     6/6 Safe test           pretends the pump dies, checks LoopMedic
-                             reacts - nothing powers off - then installs
+  3. Then a window opens with 6 steps (bash install.sh --cli asks the
+     same things in the terminal):
 
-  All the questions come first. The last one is "Run the safe test and
-  install?" - after that it asks for your sudo password once and then
-  runs to the end on its own (about 2 minutes).
+     1 Getting ready     had LoopMedic before? It shows your settings and
+                         asks whether to keep them
+     2 Your CPU cooler   liquid cooler (AIO or custom loop) or air cooler
+     3 Pick your pump    or CPU fan, from a list with live speeds, fastest
+                         on top. Nothing is picked for you in the window:
+                         change the pump speed and watch which number
+                         moves. Not in the list (USB only)? Tick the box,
+                         and only the CPU temperature is watched
+     4 CPU limit         suggested for YOUR chip (9800X3D: 90 C). Leave it
+                         if you're not sure. It can't be turned off. The
+                         EXPERIMENTAL early warning is here too
+     5 Alerts            optional: phone (ntfy), Discord or email. Leave
+                         the boxes empty to skip
+     6 Test and install  pretends the pump stopped, checks LoopMedic
+                         reacts - nothing powers off - then installs and
+                         checks it's running. If the test fails, nothing
+                         is installed
+
+  All the questions come first; after "Test & Install" it runs to the end
+  on its own (about 2 minutes). You can close the window at any time
+  before the install itself starts, and nothing is changed.
 
   Nothing else to download: Linux reads the sensors itself (the Windows
   version's PawnIO driver isn't needed here).
@@ -108,10 +112,10 @@ THE TRAY ICON
                colours never change:
                green ARMED / Live, orange warnings, red alarms),
                Last power-off log, Last checkup, Show graphics card,
-               Relearn normal pump speed, Send a test email (once email
-               alerts are on) and Exit tray icon (protection keeps running)
+               Relearn normal pump speed, Send a test alert (once alerts
+               are on) and Exit tray icon (protection keeps running)
 
-  UPDATES: click the version number (e.g. "v2.3.0") at the top of the
+  UPDATES: click the version number (e.g. "v2.5.6") at the top of the
   panel; it turns blue when you point at it. LoopMedic asks GitHub for
   the newest version, shows what's new, and on "Update now" downloads it,
   checks it is genuinely signed by the author (a changed or fake download
@@ -157,13 +161,13 @@ FROM THE TERMINAL
     Pump jump: ... (confirmed by the next reading)
                                the pump really did speed up
     EARLY WARNING: ...         only with the experimental early warning on
-    Mail: ...                  email alerts: settings loaded, sent, or why not
+    Mail: ...                  alerts: settings loaded, sent, or why not
     Stalled: no check for N s  the service fell behind (checks normally land
                                every 2 s). Rare = fine; lots = worth a look.
 
   Files:  /opt/loopmedic/            program + cpu-limits.json (root-owned)
           /etc/loopmedic/config.json settings
-          /etc/loopmedic/mail.json   email alerts (root-only, optional)
+          /etc/loopmedic/mail.json   alerts (root-only, optional)
           /etc/systemd/system/loopmedic.service
           /var/lib/loopmedic/        self-test + last power-off records,
                                      flight.json (the last ~5 min of
@@ -302,7 +306,7 @@ BEFORE YOU UPDATE OR TINKER
 EARLY WARNING: A PUMP SLOWING DOWN  (EXPERIMENTAL)
 --------------------------------------------------------------------------
 
-  Off unless you said y to it in setup (step 3). Only briefly tested:
+  Off unless you turned it on in setup (step 4). Only briefly tested:
   treat a warning as "worth a look", not proof of a bad pump. A pump that
   follows the liquid temperature can also run slower in a colder room.
 
@@ -314,7 +318,7 @@ EARLY WARNING: A PUMP SLOWING DOWN  (EXPERIMENTAL)
     * The first 5 days set your pump's NORMAL speed.
     * Then (from day 8), if the last 3 days run 12% or more slower, ONE
       desktop notification (it stays in the notification history), an
-      "EARLY WARNING" log line, and an email if email alerts are on.
+      "EARLY WARNING" log line, and an alert if you set those up.
       Never a power-off, never in the panel.
     * Running FASTER than normal warns too (air in the loop or low
       coolant?). Changed the pump speed on purpose? Tray menu >
@@ -323,28 +327,38 @@ EARLY WARNING: A PUMP SLOWING DOWN  (EXPERIMENTAL)
 
 
 --------------------------------------------------------------------------
-EMAIL ALERTS (optional)
+ALERTS (optional): PHONE, DISCORD, EMAIL
 --------------------------------------------------------------------------
 
-  Through your own mail server (SMTP): POWERING OFF (as the countdown
-  starts), back on after a power-off, a cancelled power-off, a warning
-  starting / clearing (incl. the early warning), a failed self-test.
-  The only thing LoopMedic ever sends out, and only if you set it up.
-  Sent in the background - a broken mail server never delays a power-off.
+  LoopMedic can message you about: POWERING OFF (as the countdown starts),
+  back on after a power-off, a cancelled power-off, a warning starting /
+  clearing (incl. the early warning), a failed self-test.
+  Alerts are the only thing LoopMedic sends out by itself, and only if you
+  set them up. (It also contacts GitHub, but only when you click the
+  version number.) Sent in the background - a broken server never delays
+  a power-off.
 
   Set up in install.sh (step 5), or later:
       sudo nano /etc/loopmedic/mail.json
-  "Enabled": true, "Server", "Port" (587), "Security" ("starttls", or
-  "none" for a local relay on port 25), "Username", "Password", "To".
-  Port 465 isn't supported. Most big providers need an APP PASSWORD.
-  Saved changes apply within seconds - no restart. Type the password as
-  plain text: LoopMedic obfuscates it at once with a key stored on this
-  PC (root-only), so it isn't readable at a glance. With "none", the
-  username and password are never sent (they'd go unencrypted). That isn't real
-  protection: root can recover it, so use an APP PASSWORD, not your
-  main one. A mistake in the file is logged and the previous settings
-  keep working.
-  Then tray menu > Send a test email.
+  Saved changes apply within seconds - no restart.
+
+  PHONE (ntfy, free): install the ntfy app and subscribe to a topic.
+    "NtfyEnabled": true, "NtfyServer" ("https://ntfy.sh"), "NtfyTopic".
+    Anyone who knows the topic can read it: make it long and random.
+  DISCORD: Server settings > Integrations > Webhooks > New webhook.
+    "DiscordEnabled": true, "DiscordWebhook".
+  EMAIL, through your own mail server (SMTP):
+    "Enabled": true, "Server", "Port" (587), "Security" ("starttls", or
+    "none" for a local relay on port 25), "Username", "Password", "To".
+    Port 465 isn't supported. Most big providers need an APP PASSWORD, not
+    your main one. With "none", the username and password are never sent
+    (they'd go unencrypted).
+
+  Type the password, topic and webhook as plain text: LoopMedic obfuscates
+  them at once with a key stored on this PC (root-only), so they aren't
+  readable at a glance. That isn't real protection: root can recover them.
+  A mistake in the file is logged and the previous settings keep working.
+  Then tray menu > Send a test alert.
   "MonthlyCheckup": true also emails the monthly checkup (subject "all
   good" or "needs a look") - proof LoopMedic is running and email works.
 

@@ -1371,9 +1371,8 @@ def health_history(rig, days, rpm_at, per_day=24, band="light"):
 def t_health_off_by_default():
     r = Rig("health_off")      # no EarlyWarning in config: the experimental feature stays off
     health_history(r, 30, lambda ago: 2050 if ago <= 3 else 2400)
-    r.start(duration=6)
-    time.sleep(4); st = r.status()
-    r.wait(); p = []
+    r.start(duration=6).wait()
+    st = r.status(); p = []    # the last status it wrote: on a busy PC there may be none yet after a few seconds
     expect("EARLY WARNING" not in r.log(), "no early warning unless switched on", p)
     expect(st.get("earlyWarning") is False, f"status says it's off ({st.get('earlyWarning')})", p)
     return p
@@ -1565,7 +1564,9 @@ def t_setup_guided():
     setup_ps = os.path.join(os.path.dirname(os.path.dirname(EXE)), "package", "Setup-LoopMedic.ps1")
     tmpl = os.path.join(os.path.dirname(os.path.dirname(EXE)), "package", "config.template.json")
     r = Rig("setup_guided", temp=45)
-    shutil.copy(tmpl, os.path.join(r.root, "config.json"))
+    left = json.load(open(tmpl, encoding="utf-8-sig"))
+    left["PumpMinRpm"] = 200         # as an earlier air-cooler run in the same folder leaves it
+    r.write_json("config.json", left)
     # AIO cooler (1), pick fan #1 (1), CPU limit "80c", early warning "n", skip mail "n"
     out = subprocess.run(
         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", setup_ps, "-Cli", "-FakeSensors", r.fake, "-OutRoot", r.root],
@@ -1578,6 +1579,7 @@ def t_setup_guided():
     expect(cfg.get("PumpSensorId") == PUMP_ID, f"fastest fan picked ({cfg.get('PumpSensorId')})", p)
     expect(cfg.get("CpuMaxTempC") == 80, f"80c parsed as 80 ({cfg.get('CpuMaxTempC')})", p)
     expect(cfg.get("EarlyWarning") is False, "early warning off", p)
+    expect(cfg.get("PumpMinRpm") == 500, f"a pump gets the pump's warning speed, not the leftover fan one ({cfg.get('PumpMinRpm')})", p)
     return p
 
 
@@ -2187,11 +2189,45 @@ def t_telemetry_and_diagnostics():
     expect(len(metrics) >= 3 and len(metrics[0]) == 6 and metrics[0][1] == 1.24 and metrics[0][2] == 12.096, f"flight.json metrics: {metrics[:2]}", p)
     expect(msum.get("v12Min") == 12.096 and msum.get("v12Max") == 12.096, f"metricsSummary: {msum}", p)
     diag = read_rig_json(r, "diagnostics.json") or {}
-    expect(diag.get("version") == "2.5.5", f"diagnostics version: {diag.get('version')}", p)
+    expect(diag.get("version") == "2.5.6", f"diagnostics version: {diag.get('version')}", p)
     expect(((diag.get("memory") or {}).get("totalMb") or 0) > 0, f"diagnostics memory: {diag.get('memory')}", p)
     expect(((diag.get("voltages") or {}).get("current") or {}).get("vcore") == 1.24, f"diagnostics voltages: {diag.get('voltages')}", p)
     disks = diag.get("disks") or []
     expect(len(disks) == 1 and disks[0].get("model") == "Test NVMe SSD" and disks[0].get("lifePct") == 98, f"diagnostics disks: {disks}", p)
+    return p
+
+
+def t_diagnostics_failure_is_logged_once():
+    """diagnostics.json can't be written: said once in the log, and protection carries on (up to 2.5.5 it was silent)."""
+    r = Rig("diag_blocked", temp=60)
+    os.makedirs(os.path.join(r.root, "diagnostics.json"))      # a folder where the file should go
+    r.start(duration=22)
+    time.sleep(12); r.push(pump=0)
+    r.wait(); log = r.log(); p = []
+    expect(log.count("couldn't save diagnostics.json") == 1, f"logged once ({log.count('diagnostics.json')})", p)
+    expect("stopped" in log and "Loop error" not in log, "the pump is still being watched", p)
+    return p
+
+
+def run_setup_functions(script):
+    """Runs a line of PowerShell with only the functions of Setup-LoopMedic.ps1 loaded."""
+    setup_ps = os.path.join(REPO, "package", "Setup-LoopMedic.ps1")
+    load = ("$a = [Management.Automation.Language.Parser]::ParseFile('" + setup_ps.replace("'", "''") + "', [ref]$null, [ref]$null); "
+            "foreach ($f in $a.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }, $false)) { . ([scriptblock]::Create($f.Extent.Text)) }; "
+            "$lim = Get-Content '" + os.path.join(REPO, "cpu-limits.json").replace("'", "''") + "' -Raw | ConvertFrom-Json; ")
+    out = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", load + script], capture_output=True, text=True, timeout=60)
+    return (out.stdout + out.stderr).split()
+
+
+def t_setup_kept_settings():
+    """"Keep these settings": a chip that runs at its limit gets its longer hold time back; nothing else is lost."""
+    p = []
+    got = run_setup_functions(
+        "function K($c, $m, $h) { Get-KeptHotSeconds ([pscustomobject]@{ CpuMaxTempC = $m; CpuHotSeconds = $h }) $lim $c }; "
+        "K 'AMD Ryzen 7 9700X' 95 30; K 'AMD Ryzen 7 9700X' 85 30; K 'AMD Ryzen 7 9700X' 95 90; K 'AMD Ryzen 7 7800X3D' 84 30; K 'Some CPU' 95 45; "
+        "$n = [pscustomobject]@{ PumpMinRpm = 500; PumpFailSeconds = 10; New = 1 }; "
+        "Copy-KeptSettings $n ([pscustomobject]@{ PumpMinRpm = 640; PumpFailSeconds = 8; Gone = 2 }); '{0}/{1}/{2}/{3}' -f $n.PumpMinRpm, $n.PumpFailSeconds, $n.New, $n.Gone")
+    expect(got == ["60", "30", "90", "30", "45", "640/8/1/"], f"kept hold times and settings ({got})", p)
     return p
 
 
@@ -2213,6 +2249,7 @@ def main():
     threads = [threading.Thread(target=run, args=(t,)) for t in tests]
     for th in threads:
         th.start()
+        time.sleep(0.05)      # over 100 programs starting in the same instant hold each other up
     for th in threads:
         th.join()
     failed = 0

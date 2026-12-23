@@ -2,6 +2,29 @@
 
 LoopMedic for Windows. The Linux port (../linux) keeps the same version numbers and rules.
 
+## 2.5.6 — 2026-12-22
+
+Setup is rewritten to be safer and clearer for first-time users. The trip rules are unchanged.
+
+- **Setup no longer picks a fan for you.** The setup window started with the fastest fan selected, which is often a
+  case fan, so pressing Next could leave LoopMedic watching the wrong one. Now you have to choose.
+- **Setup stops if there is nothing to watch.** Without a readable fan or CPU temperature it used to install anyway and
+  say "LoopMedic is running". After installing, it now also checks that LoopMedic is really protecting the PC and says
+  so if it isn't.
+- **CPUs that run at their limit get their 60 seconds.** Picking the CPU family from the list, or keeping your settings,
+  could save 30 seconds instead of 60 for Ryzen 7000 / 9000, Core Ultra 200S and 12th-14th gen Core. That could power
+  the PC off under a long heavy load. **If you picked your CPU from that list, run Install.bat once more.**
+- **Closing setup really stops it.** Closing the window during the safe test used to carry on and install.
+- **Setup starts from any folder.** A folder with an apostrophe in its name (O'Connor) or a user name with a space
+  could stop setup or its safe test. Started from inside the zip, it now tells you to extract it first.
+- **Says that unsaved work is lost.** Setup now explains the countdown and that the power-off is immediate.
+- **Reinstalling offers to keep your settings and alerts**, as the text setup already did.
+- **Clearer all round:** plain wording, progress during the test and install, the window no longer freezes, Back keeps
+  what you typed, and errors (the PawnIO driver, a failed test, port 465) say what went wrong and what to do.
+- `mail.json` now lists the ntfy and Discord settings, and a disk or voltage snapshot that can't be saved is mentioned
+  in the log (once per start). It never affects protection.
+- **Drive health:** a bad cable on a SATA drive is no longer counted as damage to the drive itself.
+
 ## 2.5.5 — 2026-12-21
 
 Richer pre-crash telemetry and disk health snapshots for troubleshooting, with no changes to the trip rules.

@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -32,7 +33,7 @@ OPT = "/opt/loopmedic"
 ETC_CFG = "/etc/loopmedic/config.json"
 ETC_MAIL = "/etc/loopmedic/mail.json"
 MAIL_TEMPLATE = """{
-  "_read_me": "LoopMedic email alerts (optional). Fill in your mail server, set Enabled to true and save (sudo nano /etc/loopmedic/mail.json). LoopMedic picks up the change within seconds - no restart. Type the password as plain text: LoopMedic obfuscates it as soon as it sees it (the key is root-only, so root can still recover it: use an app password). Then use the tray menu > Send a test email.",
+  "_read_me": "LoopMedic alerts (optional): email, ntfy phone notifications and Discord. Fill in the ones you want, set Enabled / NtfyEnabled / DiscordEnabled to true and save (sudo nano /etc/loopmedic/mail.json). LoopMedic picks up the change within seconds - no restart. Type the password, topic or webhook as plain text: LoopMedic obfuscates it as soon as it sees it (the key is root-only, so root can still recover it: use an app password). Then use the tray menu > Send a test email.",
   "_security": "starttls = port 587 (most providers). none = port 25 (a local relay with no encryption). Port 465 (SSL) is not supported.",
   "_tip": "Gmail, Outlook and most big providers need an app password here, not your normal password. To = one address, or several separated by commas.",
   "Enabled": false,
@@ -44,7 +45,14 @@ MAIL_TEMPLATE = """{
   "From": "",
   "To": "",
   "_monthly": "MonthlyCheckup true = also a short report once a month (the subject says all good or needs a look).",
-  "MonthlyCheckup": false
+  "MonthlyCheckup": false,
+  "_ntfy": "Free phone notifications: install the ntfy app and subscribe to the topic you write here. Anyone who knows the topic can read it, so make it long and random.",
+  "NtfyEnabled": false,
+  "NtfyServer": "https://ntfy.sh",
+  "NtfyTopic": "",
+  "_discord": "Discord: Server settings > Integrations > Webhooks > New webhook > Copy webhook URL.",
+  "DiscordEnabled": false,
+  "DiscordWebhook": ""
 }
 """
 CONTROL = "/var/lib/loopmedic/control"
@@ -196,9 +204,9 @@ def describe_chip(e):
     if e.get("runsAtLimit"):
         hs = float(e.get("hotSeconds") or 30)
         return (tj, hs,
-                f"{e['family']}: max {tj:g} C. These CPUs are DESIGNED to sit at {tj:g} C under heavy load, so the trip is "
-                f"the limit itself held for {hs:g} s. The pump check is the main protection on this chip.")
-    return (tj - 5, 30.0, f"{e['family']}: max {tj:g} C. Normal heavy load stays below that, so {tj - 5:g} C held for 30 s means cooling has failed.")
+                f"{e['family']}: the maker's maximum is {tj:g} C, and these CPUs are designed to run right at it under heavy load. "
+                f"That's why LoopMedic waits {hs:g} seconds.")
+    return (tj - 5, 30.0, f"{e['family']}: the maker's maximum is {tj:g} C. Normal heavy use stays below {tj - 5:g} C, so staying there means cooling has failed.")
 
 
 def suggest_limit(cpu):
@@ -207,8 +215,68 @@ def suggest_limit(cpu):
     for rx, e in table:
         if cpu and rx.search(cpu):
             return describe_chip(e)
-    return (fallback, 30.0, f"This CPU isn't in LoopMedic's table, so it uses the safe default of {fallback:g} C. "
-                            "If you know your CPU's max temperature (Tjmax), pick its family from the list or type a limit ~5 C below it.")
+    return (fallback, 30.0, f"This CPU isn't in LoopMedic's list, so {fallback:g} C is the safe default. "
+                            "If you know your CPU's family, pick it from the list.")
+
+
+def kept_hot_seconds(old, cpu):
+    """How long the CPU may sit at a kept limit. The setup window before 2.5.6 always saved 30 s, also for a chip that is
+    designed to run at its limit and needs longer (hotSeconds), so a kept limit at that chip's maximum gets the longer time."""
+    hot = float(old.get("CpuHotSeconds") or 30)
+    trip, chip_hot, _ = suggest_limit(cpu)
+    return max(hot, chip_hot) if float(old.get("CpuMaxTempC") or 0) >= trip else hot
+
+
+def saved_settings(fans, cpu, temp):
+    """(settings, their pump sensor, note) of an earlier install. Settings are None if they no longer fit this PC;
+    the note then says why ('' = nothing installed)."""
+    path = ETC_CFG if os.path.exists(ETC_CFG) else OLD_NAME_CFG
+    if not os.path.exists(path):
+        return None, None, ""
+    try:
+        with open(path, encoding="utf-8") as f:
+            old = json.load(f)
+        air = str(old.get("CoolerType") or "") == "air"
+        pump = next((f for f in fans if f.id == old.get("PumpSensorId")), None) if old.get("PumpSensorId") else None
+        if old.get("CpuName") and old.get("CpuName") != cpu:
+            return None, None, "LoopMedic is already installed, but your CPU has changed. Please choose the settings again."
+        if old.get("PumpSensorId") and not (pump and (pump.read() or 0) >= (160 if air else 500)):
+            return None, None, (f"LoopMedic is already installed, but your saved {'CPU fan' if air else 'pump'} is missing or not spinning. "
+                                "Please choose the settings again.")
+        if pump or (temp and float(old.get("CpuMaxTempC") or 0) > 0):
+            return old, pump, ""
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return None, None, ""
+
+
+def saved_mail():
+    """mail.json of an earlier install, or None. It's root-only, so sudo asks for the password in the terminal."""
+    if not os.path.exists(ETC_MAIL):
+        return None
+    try:
+        r = subprocess.run(["sudo", "cat", ETC_MAIL], stdout=subprocess.PIPE, text=True)
+        d = json.loads(r.stdout) if r.returncode == 0 else None
+        return d if isinstance(d, dict) else None
+    except (ValueError, OSError):
+        return None
+
+
+def protection_state(seconds=30):
+    """After an install: ("ok" | "degraded" | "silent", why) from the service's own status file."""
+    end = time.time() + seconds
+    state, why = "", ""
+    while time.time() < end:
+        try:
+            with open(STATUS, encoding="utf-8") as f:
+                d = json.load(f)
+            state, why = str(d.get("state") or ""), " ".join(str(x) for x in d.get("degraded") or [])
+        except (OSError, ValueError):
+            pass
+        if state and state != "STARTING":
+            break
+        time.sleep(0.5)
+    return ("degraded", why) if state == "DEGRADED" else ("ok", "") if state else ("silent", "")
 
 
 def choose_limit(cpu):
@@ -320,7 +388,8 @@ def pick_pump(fans, air=False):
         return cand
 
 
-def dry_run_test(cfg_path, has_pump, what="pump"):
+def dry_run_test(cfg_path, has_pump, what="pump", stop=None, lines=None):
+    """True if LoopMedic reacted. stop = an Event that ends the test early; lines = a list that gets its output (setup window)."""
     guard = os.path.join(HERE, "loopmedic.py")
     with tempfile.TemporaryDirectory(prefix="loopmedic-test-") as tmp:
         ctl = os.path.join(tmp, "control")
@@ -329,13 +398,27 @@ def dry_run_test(cfg_path, has_pump, what="pump"):
         base = [sys.executable, guard, "--config", cfg_path, "--cpu-limits", LIMITS, "--state-dir", tmp, "--data-dir", tmp,
                 "--control-dir", ctl, "--log", logf]
         if not has_pump:
-            subprocess.run(base + ["--once"])
-            return True
+            r = subprocess.run(base + ["--once"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            for line in r.stdout.splitlines():
+                say("  " + re.sub(r"^<[0-7]>", "", line), "dim")
+            if lines is not None:
+                lines.extend(re.sub(r"^<[0-7]>", "", x) for x in r.stdout.splitlines())
+            return r.returncode == 0
         say(f"Pretending the {what} spins, then stops (nothing will power off). About 70 seconds...")
         p = subprocess.Popen(base + ["--dry-run", "--simulate-pump", "0", "--simulate-healthy", "22", "--duration", "70"],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if stop is not None:
+            def watch_stop():
+                while p.poll() is None:
+                    if stop.wait(0.2):
+                        p.kill()
+                        return
+            threading.Thread(target=watch_stop, daemon=True).start()
         for line in p.stdout:
-            say("  " + re.sub(r"^<[0-7]>", "", line.rstrip()), "dim")
+            line = re.sub(r"^<[0-7]>", "", line.rstrip())
+            say("  " + line, "dim")
+            if lines is not None:
+                lines.append(line)
         p.wait()
         text = open(logf, encoding="utf-8").read() if os.path.exists(logf) else ""
         return "DRY RUN - trip" in text and "WOULD POWER OFF NOW" in text
@@ -707,19 +790,25 @@ def main():
     if a.uninstall:
         uninstall()
         return 0
+    if not is_test and not shutil.which("systemctl"):
+        say("This needs systemd (systemctl). Setup stopped.", "red")
+        return 1
     if not is_test and not a.cli and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         try:
             import PySide6  # noqa: F401
             import setup_gui
-            return setup_gui.run_gui(sys.modules[__name__])
         except Exception:  # noqa: BLE001 - fall back to CLI if GUI libs missing
-            pass
+            setup_gui = None
+        if setup_gui:
+            ensure_sensors()     # the window can't ask this: hidden fans (MSI and others) are switched on here first
+            say("The setup window is open. Keep this terminal open too: your password is asked for here.", "bold")
+            try:
+                return setup_gui.run_gui(sys.modules[__name__])
+            except ImportError as e:     # part of Qt is missing: the text setup asks the same questions
+                say(f"The setup window can't open ({e}). Using the text setup instead.", "yellow")
 
     say("LoopMedic setup: powers the PC off if the AIO pump (or CPU fan) stops or the CPU overheats.", "bold")
     say("by Jake", "dim")
-    if not is_test and not shutil.which("systemctl"):
-        say("This needs systemd (systemctl). Setup stopped.", "red")
-        return 1
 
     if is_test:
         with_tray = False
@@ -789,7 +878,8 @@ def main():
         say("No CPU temperature sensor found (k10temp/coretemp) - the temperature backup can't work.", "yellow")
         max_temp = 0
     elif keep and max_temp > 0:
-        say(f"Keeping the CPU limit: {max_temp:g} C")
+        hot_s = kept_hot_seconds(old, cpu)
+        say(f"Keeping the CPU limit: {max_temp:g} C for {hot_s:g} s")
     else:
         say(f"CPU temperature now: {temp.read()} C  ({temp.label})")
         max_temp, hot_s = choose_limit(cpu)
@@ -808,17 +898,21 @@ def main():
 
     cfg_path = os.path.join(a.out_dir or ROOT, "config.json")
     cfg = json.load(open(os.path.join(ROOT, "config.json"), encoding="utf-8"))
+    if keep:
+        cfg.update({k: v for k, v in old.items() if k in cfg})    # every saved setting, not just the ones asked about
     cfg["EarlyWarning"] = early
     cfg["PumpSensorId"] = pump.id if pump else ""
     cfg["CpuTempSensorId"] = temp.id if temp else ""
     cfg["CpuName"] = cpu           # remembered so LoopMedic notices a CPU swap
     cfg["CpuMaxTempC"] = max_temp
     cfg["CoolerType"] = "air" if air else "aio"
-    if air:
+    if air and not keep:
         # CPU fans idle much slower than pumps: warn below 250 rpm (or 60% of what it reads now, if that's lower),
         # but always above the 150 rpm "stopped" line. The stopped rule itself is the same as for a pump.
         now_rpm = (pump.read() or 400) if pump else 400
         cfg["PumpMinRpm"] = int(max(160, min(250, now_rpm * 0.6)))
+    elif not keep:
+        cfg["PumpMinRpm"] = 500      # config.json may be left over from an earlier air-cooler run
     if hot_s:
         cfg["CpuHotSeconds"] = hot_s
     with open(cfg_path, "w", encoding="utf-8") as f:
@@ -832,6 +926,8 @@ def main():
 
     say()
     say("That's all the questions.", "bold")
+    say("In a real emergency you get a 30-second countdown (5 seconds if the CPU is already too hot), and you can cancel it.")
+    say("After that the PC powers off at once and unsaved work is lost.", "yellow")
     if not yes_no("Run the safe test and install LoopMedic (service + tray icon) so it runs at every boot?"):
         say("Not installed. Run ./install.sh again whenever you are ready.")
         return 0

@@ -2,6 +2,24 @@
 
 LoopMedic for Linux. The Windows version (../windows) keeps the same version numbers and rules.
 
+## 2.5.6 — 2026-12-22
+
+Setup is rewritten to be safer and clearer for first-time users. The trip rules are unchanged.
+
+- **Setup no longer picks a fan for you.** The setup window started with the fastest fan selected, which is often a
+  case fan, so pressing Next could leave LoopMedic watching the wrong one. Now you have to choose.
+- **CPUs that run at their limit get their 60 seconds.** The setup window always saved 30 seconds, also for Ryzen
+  7000 / 9000, Core Ultra 200S and 12th-14th gen Core, which need 60. That could power the PC off under a long heavy
+  load. **If you installed 2.5.0 to 2.5.5 with the setup window on one of these, run install.sh once more.**
+- **The window finds hidden fans too.** Switching on the sensor chip of newer MSI boards was only offered by the text setup.
+- **Setup stops if there is nothing to watch**, and after installing it checks that LoopMedic is really protecting the PC.
+- **Closing setup really stops it**, and the window no longer freezes during the test and install.
+- **Says that unsaved work is lost.** Setup now explains the countdown and that the power-off is immediate.
+- **Reinstalling offers to keep your settings and alerts.**
+- **Clearer all round:** plain wording, boxes you can see before they're ticked, a progress bar, Back keeps what you
+  typed, and errors say what went wrong. Email settings now include the port, and the monthly checkup.
+- `mail.json` now lists the ntfy and Discord settings.
+
 ## 2.5.5 — 2026-12-21
 
 Same version as Windows 2.5.5. Windows adds extra pre-crash voltage/memory metrics and background disk SMART / WHEA snapshots for troubleshooting.

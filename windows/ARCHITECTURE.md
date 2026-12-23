@@ -72,7 +72,8 @@ says once that it needs a sign-out.
 | `flight.json`, `flight-previous.json` | worker (recorder thread, write-through) | power-off log: the last ~5 min of pump / CPU / load, and the previous boot's copy |
 | `checkup-period.json`, `checkups.json` | worker | monthly checkup: running totals for this period, and the saved reports |
 | `not-protecting-mail.json`, `last-error.json` | worker | "NOT PROTECTING" email sent this boot; the last start-up error (logged once an hour) |
-| `mail.json` | installer (template), you, worker (encrypts the password) | email alert settings; SYSTEM + Administrators only |
+| `mail.json` | installer (setup's answers, or a template), you, worker (encrypts the secrets) | alert settings: email, ntfy, Discord; SYSTEM + Administrators only |
+| `diagnostics.json` | worker (background thread, every 5 min) | memory, voltages, Windows hardware errors since boot, disk health (SMART); troubleshooting only, never used for a trip |
 | `sensor-report.json` | worker, when the tray asks | the last sensor report; the tray copies its text to the user's desktop |
 | `board-fans.json` | installer (setup's answer), worker (the tray's answer) | ASUS second sensor chip: move / hide / keep, and when |
 | `control\` (Users: create files, change/delete those files; not the folder itself) | tray only - the worker never writes here | `pause.json` (until), `test.json` (requested), `cancel.json` (at + tripId), `poweroff.json` (at + tripId), `tray.json` (at + version), `health-reset.json` (at), `mail-test.json` (at) |
@@ -258,11 +259,18 @@ fresh, so it can never stop the watchdog.
 | A frozen OS, sleep, boot | out of scope: the CPU's own THERMTRIP and BIOS settings |
 | A false trip powering off a healthy PC | 30 s countdown with Cancel, cool-CPU grace, jump rule, chip-aware limits. Still possible: no warranty. |
 
+## Setup
+
+`Install.bat` asks for admin and runs `Setup-LoopMedic.ps1`, which opens the window in `Setup-Gui.ps1` (the text version
+is `Setup-LoopMedic.ps1 -Cli`; Linux: `setup_gui.py`, or `install.sh --cli`). The window picks nothing for the user, runs
+everything slow in its own process so it can be closed at any time before the install itself, and at the end reads
+`status.json` to say whether LoopMedic is really protecting the PC.
+
 ## Tests
 
 `tests\run-tests.py` runs the real exe against fake sensors (`--fake-sensors` JSON), in dry-run mode, with the
-Event Log off. It covers 79 scenarios (Linux: 72, same idea, `linux/tests/run-tests.py`; both runners print
-the current count): trips, the jump rule, slow-pump warnings, clock jumps, cancel, hotter =
+Event Log off. It covers over 120 scenarios (Linux: over 85, same idea, `linux/tests/run-tests.py`; both runners print
+the exact count): trips, the jump rule, slow-pump warnings, clock jumps, cancel, hotter =
 faster, pause limits, a sensor vanishing, CPU changes, broken config, missing privilege, self-tests, last
 power-off, temperature-only mode, air cooler mode, supervisor restarts after a crash or a hang, the early
 warning (off by default, a dying pump, a slow decline, a raised curve, a steady pump, still learning, sampling and relearn)
